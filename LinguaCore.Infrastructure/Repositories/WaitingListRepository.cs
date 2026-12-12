@@ -26,17 +26,18 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
         Guid? languageId = null,
         bool? hasReservationFee = null)
     {
-        var query = _dbSet
-            .Include(w => w.Language)
-            .Include(w => w.Level)
-            .Include(w => w.AssignedToUser).ThenInclude(u => u!.Person)
-            .Where(w => w.BranchId == branchId);
-
-        query = ApplyFilters(query, status, languageId, hasReservationFee);
+        // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
+        var query = ApplyFilters(
+            _dbSet.Where(w => w.BranchId == branchId),
+            status, languageId, hasReservationFee);
 
         var total = await query.CountAsync();
         var items = await query
+            .Include(w => w.Language)
+            .Include(w => w.Level)
+            .Include(w => w.AssignedToUser).ThenInclude(u => u!.Person)
             .OrderBy(w => w.RegisteredAt)
+            .ThenBy(w => w.Id)   // tiebreaker: stable paging for equal RegisteredAt
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
@@ -61,18 +62,19 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
     {
         var thresholdDate = DateTime.UtcNow.AddDays(-thresholdDays);
 
-        var query = _dbSet
-            .Include(w => w.Language)
-            .Include(w => w.Level)
-            .Include(w => w.AssignedToUser).ThenInclude(u => u!.Person)
-            .Where(w => w.RegisteredAt <= thresholdDate);
-
-        query = ApplyFilters(query, status, languageId, hasReservationFee);
+        // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
+        var query = ApplyFilters(
+            _dbSet.Where(w => w.RegisteredAt <= thresholdDate),
+            status, languageId, hasReservationFee);
 
         var total = await query.CountAsync();
 
         var items = await query
+            .Include(w => w.Language)
+            .Include(w => w.Level)
+            .Include(w => w.AssignedToUser).ThenInclude(u => u!.Person)
             .OrderBy(w => w.RegisteredAt)
+            .ThenBy(w => w.Id)   // tiebreaker: stable paging for equal RegisteredAt
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

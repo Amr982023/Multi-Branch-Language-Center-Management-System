@@ -3,6 +3,7 @@ using LinguaCore.Application.DTOs.Response;
 using LinguaCore.Application.Interfaces.Services;
 using LinguaCore.Domain.Entities;
 using LinguaCore.Domain.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace LinguaCore.Application.Services;
 
@@ -599,6 +600,21 @@ public class SessionService : ISessionService
             .GroupBy(e => e.StudentId)
             .Select(g => g.First());
 
+        // Names of students without an attendance record, fetched in ONE query
+        // (previously one full Students.GetWithDetailsAsync graph load per student).
+        var absentStudentIds = activeEnrollments
+            .Where(e => !recordMap.ContainsKey(e.StudentId))
+            .Select(e => e.StudentId)
+            .Distinct()
+            .ToList();
+
+        var absentNames = absentStudentIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _uow.Repository<Student>().Query()
+                .Where(s => absentStudentIds.Contains(s.Id))
+                .Select(s => new { s.Id, s.Person.FirstName, s.Person.LastName })
+                .ToDictionaryAsync(x => x.Id, x => $"{x.FirstName} {x.LastName}");
+
         foreach (var e in activeEnrollments)
         {
             if (recordMap.TryGetValue(e.StudentId, out var rec))
@@ -610,8 +626,7 @@ public class SessionService : ISessionService
             }
             else
             {
-                var student = await _uow.Students.GetWithDetailsAsync(e.StudentId);
-                string name = student?.Person is null ? "" : $"{student.Person.FirstName} {student.Person.LastName}";
+                string name = absentNames.TryGetValue(e.StudentId, out var absentName) ? absentName : "";
                 result.Add(new AttendanceResponse(
                     Guid.Empty, sessionId, e.StudentId,
                     name, "ABSENT", "MANUAL", DateTime.UtcNow, false, null));

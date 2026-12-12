@@ -70,13 +70,8 @@ public class SessionRepository : GenericRepository<Session>, ISessionRepository
     Guid? periodLabelId = null,
     string? search = null)
     {
-        var query = _dbSet
-            .Include(s => s.Instructor).ThenInclude(i => i.Person)
-            .Include(s => s.Hall)
-            .Include(s => s.ZoomAccount)
-            .Include(s => s.Group)
-            .Include(s => s.PeriodLabel)
-            .Where(s => s.Group.BranchId == branchId);
+        // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
+        var query = _dbSet.Where(s => s.Group.BranchId == branchId);
 
         if (!string.IsNullOrWhiteSpace(status))
             query = query.Where(s => s.Status == status);
@@ -98,8 +93,14 @@ public class SessionRepository : GenericRepository<Session>, ISessionRepository
         var totalCount = await query.CountAsync();
 
         var items = await query
+            .Include(s => s.Instructor).ThenInclude(i => i.Person)
+            .Include(s => s.Hall)
+            .Include(s => s.ZoomAccount)
+            .Include(s => s.Group)
+            .Include(s => s.PeriodLabel)
             .OrderByDescending(s => s.ScheduledDate.Date)
             .ThenBy(s => s.ScheduledDate.TimeOfDay)
+            .ThenBy(s => s.Id)   // tiebreaker: stable paging for sessions at the same time
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

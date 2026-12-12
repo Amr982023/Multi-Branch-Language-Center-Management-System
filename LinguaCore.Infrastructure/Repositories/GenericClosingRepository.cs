@@ -31,23 +31,27 @@ public class GenericClosingRepository : GenericRepository<GenericClosing>, IGene
     public async Task<(IEnumerable<GenericClosing> Items, int TotalCount)> GetByBranchPagedAsync(
     Guid branchId, int page, int pageSize, string? status = null)
     {
-        var query = _dbSet
-            .Include(c => c.Branch)
-            .Include(c => c.CreatedByUser).ThenInclude(u => u.Person)
-            .Include(c => c.ConfirmedByUser).ThenInclude(u => u!.Person)
-            .Include(c => c.CenterDeductions)
-            .Include(c => c.InstructorRows)
-                .ThenInclude(ir => ir.Details)
-            .Where(c => c.BranchId == branchId)
-            .AsQueryable();
+        // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
+        var query = _dbSet.Where(c => c.BranchId == branchId);
 
         if (!string.IsNullOrWhiteSpace(status))
             query = query.Where(c => c.Status == status.ToUpper());
 
         var total = await query.CountAsync();
 
+        // Two sibling collection paths (CenterDeductions, InstructorRows -> Details)
+        // would multiply rows in a single JOIN; AsSplitQuery loads them separately.
+        // Id is a tiebreaker so Skip/Take is deterministic across the split queries.
         var items = await query
+            .Include(c => c.Branch)
+            .Include(c => c.CreatedByUser).ThenInclude(u => u.Person)
+            .Include(c => c.ConfirmedByUser).ThenInclude(u => u!.Person)
+            .Include(c => c.CenterDeductions)
+            .Include(c => c.InstructorRows)
+                .ThenInclude(ir => ir.Details)
+            .AsSplitQuery()
             .OrderByDescending(c => c.PeriodStart)
+            .ThenByDescending(c => c.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
@@ -65,6 +69,7 @@ public class GenericClosingRepository : GenericRepository<GenericClosing>, IGene
             .Include(c => c.InstructorRows)
                 .ThenInclude(ir => ir.Details)          // needed by GetAuditFlagsAsync
             .Where(c => c.BranchId == branchId)
+            .AsSplitQuery()
             .OrderByDescending(c => c.PeriodStart)
             .ToListAsync();
 
@@ -96,6 +101,10 @@ public class GenericClosingRepository : GenericRepository<GenericClosing>, IGene
         .Include(c => c.RefundSnapshots).ThenInclude(r => r.Student).ThenInclude(s => s.Person)
         .Include(c => c.RefundSnapshots).ThenInclude(r => r.Group)
 
+        // Six sibling collection graphs (income, instructor rows/details, partial
+        // payments, refunds, center deductions): a single query returns their
+        // cartesian product. Split query fetches each graph separately.
+        .AsSplitQuery()
         .FirstOrDefaultAsync(c => c.Id == closingId);
 
     public async Task<bool> HasOverlapAsync(

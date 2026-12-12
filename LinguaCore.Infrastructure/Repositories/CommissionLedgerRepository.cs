@@ -11,6 +11,7 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
 
     public async Task<IEnumerable<CommissionLedger>> GetByInstructorAsync(Guid instructorId, DateTime? from = null, DateTime? to = null)
         => await _dbSet
+            .AsNoTracking()   // read-only: PaymentService only maps it to DTOs
             .Include(c => c.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.Payment)
             .Where(c => c.InstructorId == instructorId
@@ -42,7 +43,8 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
     public async Task<(IEnumerable<CommissionLedger> Items, int TotalCount)> GetByInstructorPagedAsync(
         Guid instructorId, DateTime? from, DateTime? to, int page, int pageSize)
     {
-        var query = _dbSet.Where(c => c.InstructorId == instructorId
+        // Read-only list: PaymentService maps it straight to DTOs.
+        var query = _dbSet.AsNoTracking().Where(c => c.InstructorId == instructorId
                                     && (from == null || c.CreatedAt >= from)
                                     && (to == null || c.CreatedAt <= to));
 
@@ -56,6 +58,7 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
             .Include(c => c.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.Payment)
             .OrderByDescending(c => c.CreatedAt)
+            .ThenByDescending(c => c.Id)   // tiebreaker: stable paging for equal CreatedAt
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

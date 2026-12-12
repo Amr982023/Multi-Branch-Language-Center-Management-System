@@ -50,8 +50,19 @@ public class GroupRepository : GenericRepository<Group>, IGroupRepository
         Guid? zoomAccountId = null,
         Guid? hallId = null)
     {
-        var query = _context.Groups
-            .Where(g => g.BranchId == branchId)
+        // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
+        var filtered = ApplyFilters(
+            _context.Groups.Where(g => g.BranchId == branchId),
+            search, languageId, levelId, instructorId,
+            groupCategoryId, groupTypeId, deliveryModeId, groupStatusId, zoomAccountId, hallId);
+
+        var total = await filtered.CountAsync();
+
+        // Group rows are wide (10 reference joins) and Enrollments is a collection:
+        // a single query repeats every wide group row once per enrollment.
+        // AsSplitQuery loads groups once and enrollments in a second, narrow query.
+        // Id is a tiebreaker so Skip/Take is deterministic across the split queries.
+        var items = await filtered
             .Include(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
             .Include(g => g.Instructor).ThenInclude(i => i.Person)
@@ -63,16 +74,9 @@ public class GroupRepository : GenericRepository<Group>, IGroupRepository
             .Include(g => g.GroupStatus)
             .Include(g => g.Branch)
             .Include(g => g.Enrollments)
-            .AsQueryable();
-
-        query = ApplyFilters(
-            query, search, languageId, levelId, instructorId,
-            groupCategoryId, groupTypeId, deliveryModeId, groupStatusId, zoomAccountId, hallId);
-
-        var total = await query.CountAsync();
-
-        var items = await query
+            .AsSplitQuery()
             .OrderBy(g => g.Name)
+            .ThenBy(g => g.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

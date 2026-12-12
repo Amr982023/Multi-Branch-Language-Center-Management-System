@@ -11,6 +11,7 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
 
     public async Task<IEnumerable<Certificate>> GetByBranchAsync(Guid branchId)
         => await _dbSet
+            .AsNoTracking()   // read-only: CertificateService/DashboardService only map or count
             .Include(c => c.Student).ThenInclude(s => s.Person)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -23,6 +24,7 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
 
     public async Task<Certificate?> GetWithDetailsAsync(Guid id)
         => await _dbSet
+            .AsNoTracking()   // read-only: CertificateService.GetByIdAsync only maps it
             .Include(c => c.Student).ThenInclude(s => s.Person)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -52,6 +54,7 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
         int page, int pageSize)
     {
         var query = _dbSet
+            .AsNoTracking()   // read-only list: CertificateService maps it straight to DTOs
             .Where(c => c.Student.BranchId == branchId);
 
         if (languageId.HasValue)
@@ -86,6 +89,7 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
                 .ThenInclude(r => r!.Exam)
                     .ThenInclude(e => e!.Group)
             .OrderByDescending(c => c.IssuedAt)
+            .ThenByDescending(c => c.Id)   // tiebreaker: stable paging for equal IssuedAt
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

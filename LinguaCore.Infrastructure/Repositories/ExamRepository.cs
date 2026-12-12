@@ -73,6 +73,7 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
         var total = await query.CountAsync();
         var items = await query
             .OrderByDescending(e => e.CreatedAt) // newest-created-first
+            .ThenByDescending(e => e.Id)         // tiebreaker: stable paging
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .AsSplitQuery()

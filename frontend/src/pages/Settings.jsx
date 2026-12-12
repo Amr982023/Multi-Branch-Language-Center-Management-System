@@ -1165,7 +1165,12 @@ export default function Settings() {
               key={pm.id}
               item={pm}
               fields={[{ key: "name", label: "Method name" }]}
-              onSave={(id, data) => payMethods.update.mutate({ id, data })}
+              onSave={(id, data) =>
+                payMethods.update.mutate({
+                  id,
+                  data: { ...data, isActive: pm.isActive ?? true },
+                })
+              }
               onDelete={(id) => payMethods.remove.mutate(id)}
             />
           ))}

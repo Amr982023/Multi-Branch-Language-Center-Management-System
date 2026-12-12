@@ -148,7 +148,10 @@ public class WaitingListService : IWaitingListService
         string? assignedName = null;
         if (w.AssignedTo.HasValue)
         {
-            var user = await _uow.Users.GetWithRoleAsync(w.AssignedTo.Value);
+            // List/paged queries already Include AssignedToUser; only hit the DB when
+            // the entry was loaded without it (e.g. via GetByIdAsync after an update).
+            var user = w.AssignedToUser
+                ?? await _uow.Users.GetWithRoleAsync(w.AssignedTo.Value);
             assignedName = user?.Name;
         }
         return new WaitingListResponse(

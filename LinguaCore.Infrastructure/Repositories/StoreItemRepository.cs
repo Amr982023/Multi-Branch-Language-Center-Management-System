@@ -16,7 +16,9 @@ namespace LinguaCore.Infrastructure.Repositories
 
         public async Task<IEnumerable<StoreItem>> GetByBranchAsync(Guid branchId, Guid? categoryId, bool lowStockOnly)
         {
+            // Read-only list: StoreService maps it straight to DTOs (Category included).
             var query = _dbSet
+                .AsNoTracking()
                 .Include(x => x.Category)
                 .Where(x => x.BranchId == branchId && x.IsActive);
 

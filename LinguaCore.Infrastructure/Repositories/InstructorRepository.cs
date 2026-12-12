@@ -13,10 +13,8 @@ public class InstructorRepository : GenericRepository<Instructor>, IInstructorRe
         Guid branchId, int page, int pageSize,
         string? search = null, Guid? languageId = null, bool? isActive = null)
     {
-        var query = _dbSet
-            .Include(i => i.Person)
-            .Include(i => i.InstructorLanguages).ThenInclude(il => il.Language)
-            .Where(i => i.BranchId == branchId);
+        // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
+        var query = _dbSet.Where(i => i.BranchId == branchId);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -31,11 +29,18 @@ public class InstructorRepository : GenericRepository<Instructor>, IInstructorRe
             query = query.Where(i => i.IsActive == isActive.Value);
 
         var total = await query.CountAsync();
+
+        // Already a split query. Ordering was (FirstName, LastName) only, which is not
+        // unique: with Skip/Take each split query re-evaluates the page and ties could
+        // land on different rows, mismatching instructors and their languages.
+        // Id makes the order total.
         var items = await query
-            .OrderBy(i => i.Person.FirstName).ThenBy(i => i.Person.LastName)
+            .Include(i => i.Person)
+            .Include(i => i.InstructorLanguages).ThenInclude(il => il.Language)
+            .AsSplitQuery()
+            .OrderBy(i => i.Person.FirstName).ThenBy(i => i.Person.LastName).ThenBy(i => i.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .AsSplitQuery()   
             .ToListAsync();
 
         return (items, total);

@@ -16,6 +16,7 @@ namespace LinguaCore.Infrastructure.Repositories
 
         public async Task<IEnumerable<ItemCategory>> GetAllActiveAsync()
             => await _dbSet
+                .AsNoTracking()   // read-only list: StoreService maps it straight to DTOs
                 .Include(c => c.StoreItems)
                 .Where(c => c.IsActive)
                 .OrderBy(c => c.Name)

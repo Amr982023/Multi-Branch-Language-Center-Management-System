@@ -23,11 +23,10 @@ public class UserRepository : GenericRepository<User>, IUserRepository
      Guid? roleId = null,
      bool? isActive = null)
     {
-        var query = _dbSet
-            .Include(u => u.Person)
-            .Include(u => u.Role)
-            .Include(u => u.Branch)
-            .Where(u => u.BranchId == branchId);
+        // Read-only list (AuthService maps it straight to DTOs and only reads the
+        // Person/Role/Branch navigations included below), so no change tracking.
+        // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
+        var query = _dbSet.AsNoTracking().Where(u => u.BranchId == branchId);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -46,7 +45,11 @@ public class UserRepository : GenericRepository<User>, IUserRepository
         var total = await query.CountAsync();
 
         var items = await query
+            .Include(u => u.Person)
+            .Include(u => u.Role)
+            .Include(u => u.Branch)
             .OrderBy(u => u.Name)
+            .ThenBy(u => u.Id)   // tiebreaker: stable paging for duplicate display names
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
@@ -76,6 +79,7 @@ public class UserRepository : GenericRepository<User>, IUserRepository
 
     public async Task<List<User>> GetAllWithDetailsAsync()
      => await _context.Users
+            .AsNoTracking()   // read-only list: AuthService only maps it to DTOs
             .Include(u => u.Role)
             .Include(u => u.Branch)
             .Include(u => u.Person)

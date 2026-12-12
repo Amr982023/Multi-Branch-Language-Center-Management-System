@@ -220,8 +220,13 @@ public class DashboardService : IDashboardService
             .ToList();
         if (branchId.HasValue)
         {
-            var branchGroupIds = (await _uow.Groups.GetByBranchAsync(branchId.Value))
-                .Select(g => g.Id).ToHashSet();
+            // IDs only: Groups.GetByBranchAsync loaded 11 joined tables plus every
+            // enrollment of every group just to read g.Id.
+            var branchGroupIds = (await _uow.Repository<Group>().Query()
+                    .Where(g => g.BranchId == branchId.Value)
+                    .Select(g => g.Id)
+                    .ToListAsync())
+                .ToHashSet();
             allLedgers = allLedgers.Where(l => branchGroupIds.Contains(l.GroupId)).ToList();
         }
         var totalCommissions = allLedgers.Sum(l => l.CommissionAmount);
@@ -353,8 +358,13 @@ public class DashboardService : IDashboardService
 
         if (branchId.HasValue)
         {
-            var branchGroupIds = (await _uow.Groups.GetByBranchAsync(branchId.Value))
-                .Select(g => g.Id).ToHashSet();
+            // IDs only: Groups.GetByBranchAsync loaded 11 joined tables plus every
+            // enrollment of every group just to read g.Id.
+            var branchGroupIds = (await _uow.Repository<Group>().Query()
+                    .Where(g => g.BranchId == branchId.Value)
+                    .Select(g => g.Id)
+                    .ToListAsync())
+                .ToHashSet();
             ledgersInRange = ledgersInRange.Where(l => branchGroupIds.Contains(l.GroupId)).ToList();
             sessionsInRange = sessionsInRange.Where(s => branchGroupIds.Contains(s.GroupId)).ToList();
         }
@@ -365,23 +375,27 @@ public class DashboardService : IDashboardService
             .ToList();
 
         var nameById = new Dictionary<Guid, string>();
-        async Task<string> ResolveInstructorNameAsync(Guid id)
+
+        // Fills nameById for any ids not resolved yet with ONE projection query
+        // (previously one Instructors.GetWithDetailsAsync graph load per instructor).
+        async Task ResolveInstructorNamesAsync(IEnumerable<Guid> ids)
         {
-            var inst = await _uow.Instructors.GetWithDetailsAsync(id);
-            if (inst is null)
-                return "Unknown instructor";
+            var missing = ids.Where(id => !nameById.ContainsKey(id)).Distinct().ToList();
+            if (missing.Count == 0) return;
 
-            var person = inst.Person;
-            if (person is null)
-                person = await _uow.Repository<Person>().GetByIdAsync(inst.PersonId);
+            var found = (await _uow.Repository<Instructor>().Query()
+                    .Where(i => missing.Contains(i.Id))
+                    .Select(i => new { i.Id, i.Person.FirstName, i.Person.LastName })
+                    .ToListAsync())
+                .ToDictionary(x => x.Id);
 
-            return person is null
-                ? "Unknown instructor"
-                : $"{person.FirstName} {person.LastName}".Trim();
+            foreach (var id in missing)
+                nameById[id] = found.TryGetValue(id, out var p)
+                    ? $"{p.FirstName} {p.LastName}".Trim()
+                    : "Unknown instructor";
         }
 
-        foreach (var id in instructorIds)
-            nameById[id] = await ResolveInstructorNameAsync(id);
+        await ResolveInstructorNamesAsync(instructorIds);
 
         var sessionCounts = sessionsInRange
             .GroupBy(s => s.InstructorId)
@@ -414,8 +428,7 @@ public class DashboardService : IDashboardService
                 closingSessionCounts.GetValueOrDefault(resolvedInstructorId, 0) + 1;
         }
 
-        foreach (var id in closingSessionCounts.Keys.Where(id => !nameById.ContainsKey(id)))
-            nameById[id] = await ResolveInstructorNameAsync(id);
+        await ResolveInstructorNamesAsync(closingSessionCounts.Keys);
 
         var instructorClosing = closingSessionCounts
             .Select(kv => new InstructorSessionCount(nameById[kv.Key], kv.Value))
@@ -446,8 +459,13 @@ public class DashboardService : IDashboardService
 
         if (branchId.HasValue)
         {
-            var branchGroupIds = (await _uow.Groups.GetByBranchAsync(branchId.Value))
-                .Select(g => g.Id).ToHashSet();
+            // IDs only: Groups.GetByBranchAsync loaded 11 joined tables plus every
+            // enrollment of every group just to read g.Id.
+            var branchGroupIds = (await _uow.Repository<Group>().Query()
+                    .Where(g => g.BranchId == branchId.Value)
+                    .Select(g => g.Id)
+                    .ToListAsync())
+                .ToHashSet();
             exams = exams.Where(e => branchGroupIds.Contains(e.GroupId)).ToList();
         }
 
@@ -483,12 +501,18 @@ public class DashboardService : IDashboardService
         };
 
         var groupIds = exams.Select(e => e.GroupId).Distinct().ToList();
-        var groupNameById = new Dictionary<Guid, string>();
-        foreach (var gid in groupIds)
-        {
-            var g = await _uow.Groups.GetWithDetailsAsync(gid);
-            groupNameById[gid] = g?.Name ?? "Unknown group";
-        }
+        // One query for all group names (previously one full Groups.GetWithDetailsAsync
+        // graph load per group just to read g.Name).
+        var groupNamesFound = groupIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _uow.Repository<Group>().Query()
+                .Where(g => groupIds.Contains(g.Id))
+                .Select(g => new { g.Id, g.Name })
+                .ToDictionaryAsync(x => x.Id, x => x.Name);
+
+        var groupNameById = groupIds.ToDictionary(
+            gid => gid,
+            gid => groupNamesFound.GetValueOrDefault(gid) ?? "Unknown group");
 
         var passedByGroup = results
             .Where(r => r.Passed)
@@ -499,14 +523,18 @@ public class DashboardService : IDashboardService
             .ToList();
 
         var studentIds = results.Select(r => r.StudentId).Distinct().ToList();
-        var studentNameById = new Dictionary<Guid, string>();
-        foreach (var sid in studentIds)
-        {
-            var s = await _uow.Students.GetWithDetailsAsync(sid);
-            studentNameById[sid] = s?.Person is null
-                ? "Unknown student"
-                : $"{s.Person.FirstName} {s.Person.LastName}".Trim();
-        }
+        // One query for all student names (previously one full Students.GetWithDetailsAsync
+        // graph load per student just to read the Person name).
+        var studentNamesFound = studentIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _uow.Repository<Student>().Query()
+                .Where(s => studentIds.Contains(s.Id))
+                .Select(s => new { s.Id, s.Person.FirstName, s.Person.LastName })
+                .ToDictionaryAsync(x => x.Id, x => $"{x.FirstName} {x.LastName}".Trim());
+
+        var studentNameById = studentIds.ToDictionary(
+            sid => sid,
+            sid => studentNamesFound.GetValueOrDefault(sid) ?? "Unknown student");
 
         var studentPassRate = results
             .GroupBy(r => r.StudentId)

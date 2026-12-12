@@ -50,21 +50,23 @@ public class StudentRepository : GenericRepository<Student>, IStudentRepository
         Guid? goalId = null,
         Guid? nestedGoalId = null)
     {
-        var query = _dbSet
+        // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
+        var filtered = ApplyFilters(
+            _dbSet.Where(s => s.BranchId == branchId),
+            search, attendanceMode, isActive, languageId, levelId, goalId, nestedGoalId);
+
+        var total = await filtered.CountAsync();
+
+        // Id is a tiebreaker: (FirstName, LastName) is not unique, so without it
+        // students with the same name could repeat/vanish across pages.
+        var items = await filtered
             .Include(s => s.Person)
             .Include(s => s.Goal)
             .Include(s => s.NestedGoal)
             .Include(s => s.Enrollments).ThenInclude(e => e.EnrollStatus)
             .Include(s => s.Enrollments).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(s => s.Enrollments).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
-            .Where(s => s.BranchId == branchId);
-
-        query = ApplyFilters(query, search, attendanceMode, isActive, languageId, levelId, goalId, nestedGoalId);
-
-        var total = await query.CountAsync();
-
-        var items = await query
-            .OrderBy(s => s.Person.FirstName).ThenBy(s => s.Person.LastName)
+            .OrderBy(s => s.Person.FirstName).ThenBy(s => s.Person.LastName).ThenBy(s => s.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

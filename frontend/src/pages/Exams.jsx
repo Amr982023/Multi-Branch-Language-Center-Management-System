@@ -91,7 +91,7 @@ function StudentSearchPicker({ students = [], value, onChange, error }) {
           `${s.person?.firstName ?? ""} ${s.person?.lastName ?? ""}`.toLowerCase();
         return (
           fullName.includes(q) ||
-          (s.person?.nationalId ?? "").toLowerCase().includes(q) ||
+          (s.person?.phone ?? "").toLowerCase().includes(q) ||
           (s.qrCode ?? "").toLowerCase().includes(q) ||
           s.id.toLowerCase().includes(q)
         );
@@ -111,8 +111,8 @@ function StudentSearchPicker({ students = [], value, onChange, error }) {
               {selected.person?.firstName} {selected.person?.lastName}
             </p>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              {selected.person?.nationalId
-                ? `ID: ${selected.person.nationalId}`
+              {selected.person?.phone
+                ? `Phone: ${selected.person.phone}`
                 : `QR: ${selected.qrCode?.slice(0, 8)}…`}
             </p>
           </div>
@@ -138,7 +138,7 @@ function StudentSearchPicker({ students = [], value, onChange, error }) {
               setOpen(true);
             }}
             onFocus={() => setOpen(true)}
-            placeholder="Search by name, national ID, or QR code…"
+            placeholder="Search by name or phone number…"
             className="input w-full text-sm pr-8"
           />
           {query && (
@@ -172,9 +172,7 @@ function StudentSearchPicker({ students = [], value, onChange, error }) {
                       {s.person?.firstName} {s.person?.lastName}
                     </p>
                     <p className="text-xs text-gray-400 mt-0.5 flex gap-3">
-                      {s.person?.nationalId && (
-                        <span>🪪 {s.person.nationalId}</span>
-                      )}
+                      {s.person?.phone && <span>📞 {s.person.phone}</span>}
                       <span>📋 {s.qrCode?.slice(0, 12)}…</span>
                     </p>
                   </button>

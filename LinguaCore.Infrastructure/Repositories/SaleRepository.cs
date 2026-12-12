@@ -17,7 +17,8 @@ public class SaleRepository : GenericRepository<Sale>, ISaleRepository
     public async Task<(IEnumerable<Sale> Items, int TotalCount)> GetByBranchPagedAsync(
         Guid branchId, DateTime? from, DateTime? to, int page, int pageSize)
     {
-        var query = _dbSet.Where(s => s.BranchId == branchId);
+        // Read-only list: SalesService maps it straight to DTOs (SaleItems included below).
+        var query = _dbSet.AsNoTracking().Where(s => s.BranchId == branchId);
 
         if (from.HasValue) query = query.Where(s => s.SaleDate >= from.Value);
         if (to.HasValue) query = query.Where(s => s.SaleDate <= to.Value);
@@ -29,6 +30,7 @@ public class SaleRepository : GenericRepository<Sale>, ISaleRepository
         var items = await query
             .Include(s => s.SaleItems)
             .OrderByDescending(s => s.SaleDate)
+            .ThenByDescending(s => s.Id)   // tiebreaker: stable paging for equal SaleDate
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
@@ -45,7 +47,9 @@ public class SaleRepository : GenericRepository<Sale>, ISaleRepository
             _ => DateTime.SpecifyKind(since, DateTimeKind.Utc)
         };
 
+        // Read-only: SalesService only sums TotalAmount / counts rows.
         return await _dbSet
+            .AsNoTracking()
             .Where(s => s.BranchId == branchId && s.SaleDate >= sinceUtc)
             .ToListAsync();
     }

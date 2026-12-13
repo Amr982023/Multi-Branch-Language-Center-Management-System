@@ -497,11 +497,9 @@ public class LookupService : ILookupService
 
     public async Task<ApiResponse<IEnumerable<LookupResponse>>> GetPeriodLabelsAsync(Guid branchId)
     {
-        var sevenMonthsAgo = DateTime.UtcNow.AddMonths(-7);
-
+        // All period labels of the branch (no age cut-off), newest first.
         var labels = await _uow.Repository<PeriodLabel>()
-            .FindAsync(pl => pl.BranchId == branchId &&
-                             pl.CreatedAt >= sevenMonthsAgo);
+            .FindAsync(pl => pl.BranchId == branchId);
 
         return ApiResponse<IEnumerable<LookupResponse>>.Ok(
             labels.Select(p=>p).OrderByDescending(p=>p.CreatedAt).Select(pl => new LookupResponse(pl.Id, pl.Name)));

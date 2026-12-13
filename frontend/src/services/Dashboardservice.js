@@ -23,6 +23,21 @@ const startOfMonthUtc = (d = new Date()) =>
 
 const nowIso = () => new Date().toISOString();
 
+// ─── date-range + paging params (dashboard filters) ───────────────────────────
+// Filters hold plain "YYYY-MM-DD" strings from <input type="date">. They are sent
+// as UTC ISO strings ("Z" suffix => ASP.NET binds Kind=Utc). Empty from/to means
+// "no restriction" (all time); empty instructorId means all instructors.
+const dayStartIso = (d) => (d ? new Date(`${d}T00:00:00.000Z`).toISOString() : undefined);
+const dayEndIso = (d) => (d ? new Date(`${d}T23:59:59.999Z`).toISOString() : undefined);
+
+const filterParams = (filters = {}) => ({
+  from: dayStartIso(filters.from),
+  to: dayEndIso(filters.to),
+  instructorId: filters.instructorId || undefined,
+  page: filters.page || 1,
+  pageSize: filters.pageSize || 10,
+});
+
 /**
  * Resolves "month" | "3months" | "year" into a concrete {from, to, label}.
  * Mirrors DashboardService.ResolvePeriod on the backend, but is now the
@@ -61,10 +76,10 @@ export const getOverviewSummary = async (branchId) => {
 };
 
 // ─── STUDENTS ─────────────────────────────────────────────────────────────────
-export const getStudentSummary = async (branchId, period = "month") => {
-  const { from, to } = resolvePeriod(period);
+export const getStudentSummary = async (branchId, filters = {}) => {
+  const { from, to } = filterParams(filters);
   const res = await api.get("/dashboard/students", {
-    params: { branchId, period, from, to },
+    params: { branchId, from, to },
   });
   return res.data?.data;
 };
@@ -76,28 +91,25 @@ export const getGroupSummaryRich = async (branchId) => {
 };
 
 // ─── PAYMENTS (rich) ──────────────────────────────────────────────────────────
-export const getPaymentSummaryRich = async (branchId, period = "month") => {
-  const { from, to } = resolvePeriod(period);
+export const getPaymentSummaryRich = async (branchId, filters = {}) => {
   const res = await api.get("/dashboard/payments-rich", {
-    params: { branchId, period, from, to },
+    params: { branchId, ...filterParams(filters) },
   });
   return res.data?.data;
 };
 
 // ─── INSTRUCTORS (rich) ───────────────────────────────────────────────────────
-export const getInstructorSummaryRich = async (branchId, period = "month") => {
-  const { from, to } = resolvePeriod(period);
+export const getInstructorSummaryRich = async (branchId, filters = {}) => {
   const res = await api.get("/dashboard/instructors-rich", {
-    params: { branchId, period, from, to },
+    params: { branchId, ...filterParams(filters) },
   });
   return res.data?.data;
 };
 
 // ─── EXAMS (rich) ─────────────────────────────────────────────────────────────
-export const getExamSummaryRich = async (branchId, period = "month") => {
-  const { from, to } = resolvePeriod(period);
+export const getExamSummaryRich = async (branchId, filters = {}) => {
   const res = await api.get("/dashboard/exams-rich", {
-    params: { branchId, period, from, to },
+    params: { branchId, ...filterParams(filters) },
   });
   return res.data?.data;
 };

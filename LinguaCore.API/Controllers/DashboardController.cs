@@ -20,8 +20,8 @@ public class DashboardController : ControllerBase
 
     [HttpGet("students")]
     [Authorize(Policy = PermissionPolicies.DashboardRead)]
-    public async Task<IActionResult> GetStudents(Guid? branchId, string? period)
-    => Ok(await _service.GetStudentSummaryAsync(branchId, period));
+    public async Task<IActionResult> GetStudents(Guid? branchId, DateTime? from, DateTime? to)
+    => Ok(await _service.GetStudentSummaryAsync(branchId, from, to));
 
     [HttpGet("groups")]
     [Authorize(Policy = PermissionPolicies.DashboardRead)]
@@ -35,18 +35,18 @@ public class DashboardController : ControllerBase
 
     [HttpGet("payments-rich")]
     [Authorize(Policy = PermissionPolicies.DashboardRead)]
-    public async Task<IActionResult> GetPaymentsRich(Guid? branchId, string? period)
-        => Ok(await _service.GetPaymentSummaryRichAsync(branchId, period));
+    public async Task<IActionResult> GetPaymentsRich(Guid? branchId, DateTime? from, DateTime? to, Guid? instructorId, int page = 1, int pageSize = 10)
+        => Ok(await _service.GetPaymentSummaryRichAsync(branchId, from, to, instructorId, page, pageSize));
 
     [HttpGet("instructors-rich")]
     [Authorize(Policy = PermissionPolicies.DashboardRead)]
-    public async Task<IActionResult> GetInstructorsRich(Guid? branchId, string? period)
-        => Ok(await _service.GetInstructorSummaryRichAsync(branchId, period));
+    public async Task<IActionResult> GetInstructorsRich(Guid? branchId, DateTime? from, DateTime? to, Guid? instructorId, int page = 1, int pageSize = 10)
+        => Ok(await _service.GetInstructorSummaryRichAsync(branchId, from, to, instructorId, page, pageSize));
 
     [HttpGet("exams-rich")]
     [Authorize(Policy = PermissionPolicies.DashboardRead)]
-    public async Task<IActionResult> GetExamsRich(Guid? branchId, string? period)
-        => Ok(await _service.GetExamSummaryRichAsync(branchId, period));
+    public async Task<IActionResult> GetExamsRich(Guid? branchId, DateTime? from, DateTime? to, Guid? instructorId, int page = 1, int pageSize = 10)
+        => Ok(await _service.GetExamSummaryRichAsync(branchId, from, to, instructorId, page, pageSize));
 
     [HttpGet("waiting-rich")]
     [Authorize(Policy = PermissionPolicies.DashboardRead)]

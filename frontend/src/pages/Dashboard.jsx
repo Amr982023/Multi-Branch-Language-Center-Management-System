@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { instructorsApi } from "../services/endpoints";
 import { useAuthStore } from "../context/authStore";
 import {
   getOverviewSummary,
@@ -76,33 +77,77 @@ const pct = (v, tot) => (tot ? Math.round((v / tot) * 100) : 0);
 // ══════════════════════════════════════════════════════════════
 // PERIOD SELECTOR + BADGE
 // ══════════════════════════════════════════════════════════════
-// Payments, Instructors, and Exams support a real backend period filter
-// today (DashboardService.ResolvePeriod). Other panes (Overview, Students,
-// Groups, Waiting) are always a current-state snapshot — they get a static
-// label instead so nobody assumes a selector change affects them too.
-const PERIOD_OPTIONS = [
-  { key: "month", label: "Last month" },
-  { key: "3months", label: "Last 3 months" },
-  { key: "year", label: "Last year" },
-];
+// Payments, Instructors and Exams filter by an optional From/To date range and
+// an optional instructor, and page their ranked lists. Students only uses the
+// date range (early-exit rate window). Other panes (Overview, Groups, Waiting)
+// are always a current-state snapshot. No from/to = all time.
+const PAGE_SIZE = 10;
 
-function PeriodSelector({ value, onChange }) {
+const filterInputCls =
+  "px-2 py-1.5 text-xs rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200";
+
+function RangeFilter({ filters, onChange, instructors = [], showInstructor = true }) {
+  const hasFilter = filters.from || filters.to || filters.instructorId;
   return (
-    <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-700/50 rounded-lg p-1">
-      {PERIOD_OPTIONS.map((opt) => (
-        <button
-          key={opt.key}
-          onClick={() => onChange(opt.key)}
-          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors
-            ${
-              value === opt.key
-                ? "bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm"
-                : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
-            }`}
+    <div className="flex items-center gap-2 flex-wrap">
+      <label className="text-xs text-gray-500 dark:text-gray-400">From</label>
+      <input
+        type="date"
+        className={filterInputCls}
+        value={filters.from}
+        max={filters.to || undefined}
+        onChange={(e) => onChange({ from: e.target.value })}
+      />
+      <label className="text-xs text-gray-500 dark:text-gray-400">To</label>
+      <input
+        type="date"
+        className={filterInputCls}
+        value={filters.to}
+        min={filters.from || undefined}
+        onChange={(e) => onChange({ to: e.target.value })}
+      />
+      {showInstructor && (
+        <select
+          className={filterInputCls}
+          value={filters.instructorId}
+          onChange={(e) => onChange({ instructorId: e.target.value })}
         >
-          {opt.label}
+          <option value="">All instructors</option>
+          {instructors.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.person?.firstName} {i.person?.lastName}
+            </option>
+          ))}
+        </select>
+      )}
+      {hasFilter && (
+        <button
+          onClick={() => onChange({ from: "", to: "", instructorId: "" })}
+          className="px-2 py-1.5 text-xs rounded-md text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 border border-transparent hover:border-gray-200 dark:hover:border-gray-600"
+        >
+          Clear
         </button>
-      ))}
+      )}
+    </div>
+  );
+}
+
+function Pager({ page, total, onPage }) {
+  const pages = Math.max(1, Math.ceil((total || 0) / PAGE_SIZE));
+  if (pages <= 1) return null;
+  const btn =
+    "px-2 py-1 text-xs rounded-md border border-gray-200 dark:border-gray-600 disabled:opacity-40 text-gray-600 dark:text-gray-300";
+  return (
+    <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+      <button className={btn} disabled={page <= 1} onClick={() => onPage(page - 1)}>
+        Prev
+      </button>
+      <span>
+        Page {page} of {pages}
+      </span>
+      <button className={btn} disabled={page >= pages} onClick={() => onPage(page + 1)}>
+        Next
+      </button>
     </div>
   );
 }
@@ -689,11 +734,12 @@ function OverviewPane({ branchId }) {
 // ══════════════════════════════════════════════════════════════
 // STUDENTS
 // ══════════════════════════════════════════════════════════════
-function StudentsPane({ branchId, period, onPeriodChange }) {
+function StudentsPane({ branchId, filters, onFiltersChange }) {
   const { data: s, isLoading } = useQuery({
-    queryKey: ["dash-students", branchId, period],
-    queryFn: () => getStudentSummary(branchId, period),
+    queryKey: ["dash-students", branchId, filters.from, filters.to],
+    queryFn: () => getStudentSummary(branchId, filters),
     enabled: !!branchId,
+    placeholderData: keepPreviousData,
   });
   if (isLoading) return <Loading />;
   const labels = [
@@ -724,8 +770,8 @@ function StudentsPane({ branchId, period, onPeriodChange }) {
   return (
     <>
       <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
-        <PeriodBadge label="All time (snapshot) · early exit rate: selected period" />
-        <PeriodSelector value={period} onChange={onPeriodChange} />
+        <PeriodBadge label="All time (snapshot) · early exit rate: selected date range" />
+        <RangeFilter filters={filters} onChange={onFiltersChange} showInstructor={false} />
       </div>
       <SecTitle>Student statistics</SecTitle>
       <G cols={4}>
@@ -912,11 +958,12 @@ function GroupsPane({ branchId }) {
 // ══════════════════════════════════════════════════════════════
 // PAYMENTS
 // ══════════════════════════════════════════════════════════════
-function PaymentsPane({ branchId, period, onPeriodChange }) {
+function PaymentsPane({ branchId, filters, onFiltersChange, instructors }) {
   const { data: f, isLoading } = useQuery({
-    queryKey: ["dash-payments-rich", branchId, period],
-    queryFn: () => getPaymentSummaryRich(branchId, period),
+    queryKey: ["dash-payments-rich", branchId, filters],
+    queryFn: () => getPaymentSummaryRich(branchId, filters),
     enabled: !!branchId,
+    placeholderData: keepPreviousData,
   });
 
   // NEW — all-time, cumulative live cash position. Does NOT reset with the
@@ -975,8 +1022,13 @@ function PaymentsPane({ branchId, period, onPeriodChange }) {
   return (
     <>
       <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
-        <PeriodBadge label={f?.periodLabel || "This month"} />
-        <PeriodSelector value={period} onChange={onPeriodChange} />
+        <PeriodBadge label={f?.periodLabel || "All time"} />
+        <RangeFilter filters={filters} onChange={onFiltersChange} instructors={instructors} />
+        <Pager
+          page={filters.page}
+          total={f?.byGroupTotal}
+          onPage={(page) => onFiltersChange({ page })}
+        />
       </div>
       <SecTitle>Payment statistics</SecTitle>
       <G cols={4}>
@@ -1292,11 +1344,12 @@ function PaymentsPane({ branchId, period, onPeriodChange }) {
 // the same "month" | "3months" | "year" period as Payments/Exams. Returns:
 //   instructorMonthly: [{ name, sessions, commission }]  — sorted by sessions desc
 //   instructorClosing: [{ name, sessions }]               — sessions swept into a closing
-function InstructorsPane({ branchId, period, onPeriodChange }) {
+function InstructorsPane({ branchId, filters, onFiltersChange, instructors }) {
   const { data, isLoading } = useQuery({
-    queryKey: ["dash-instructors-rich", branchId, period],
-    queryFn: () => getInstructorSummaryRich(branchId, period),
+    queryKey: ["dash-instructors-rich", branchId, filters],
+    queryFn: () => getInstructorSummaryRich(branchId, filters),
     enabled: !!branchId,
+    placeholderData: keepPreviousData,
   });
   if (isLoading) return <Loading />;
 
@@ -1309,15 +1362,24 @@ function InstructorsPane({ branchId, period, onPeriodChange }) {
   const byCommission = [...monthly].sort((a, b) => b.commission - a.commission);
   const closingRank = [...closing].sort((a, b) => b.sessions - a.sessions);
 
-  const totSessions = bySessions.reduce((a, x) => a + x.sessions, 0);
-  const totCommission = byCommission.reduce((a, x) => a + x.commission, 0);
-  const totClosingSessions = closingRank.reduce((a, x) => a + x.sessions, 0);
+  // The lists are paged, so shares use the full (all pages) totals from the backend.
+  const totSessions =
+    data?.totalSessions ?? bySessions.reduce((a, x) => a + x.sessions, 0);
+  const totCommission =
+    data?.totalCommissions ?? byCommission.reduce((a, x) => a + x.commission, 0);
+  const totClosingSessions =
+    data?.totalClosingSessions ?? closingRank.reduce((a, x) => a + x.sessions, 0);
 
   return (
     <>
       <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
-        <PeriodBadge label={data?.periodLabel || "This month"} />
-        <PeriodSelector value={period} onChange={onPeriodChange} />
+        <PeriodBadge label={data?.periodLabel || "All time"} />
+        <RangeFilter filters={filters} onChange={onFiltersChange} instructors={instructors} />
+        <Pager
+          page={filters.page}
+          total={Math.max(data?.instructorMonthlyTotal || 0, data?.instructorClosingTotal || 0)}
+          onPage={(page) => onFiltersChange({ page })}
+        />
       </div>
       <SecTitle>Instructor statistics</SecTitle>
       <G cols={2}>
@@ -1394,12 +1456,13 @@ function InstructorsPane({ branchId, period, onPeriodChange }) {
 // ══════════════════════════════════════════════════════════════
 // EXAMS
 // ══════════════════════════════════════════════════════════════
-function ExamsPane({ branchId, period, onPeriodChange }) {
+function ExamsPane({ branchId, filters, onFiltersChange, instructors }) {
   const { data: g, isLoading } = useQuery({
-    queryKey: ["dash-exams-rich", branchId, period],
-    queryFn: () => getExamSummaryRich(branchId, period),
+    queryKey: ["dash-exams-rich", branchId, filters],
+    queryFn: () => getExamSummaryRich(branchId, filters),
     enabled: !!branchId,
     staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   if (isLoading) return <Loading />;
   const examTypeData = g?.examsByType || [];
@@ -1418,8 +1481,13 @@ function ExamsPane({ branchId, period, onPeriodChange }) {
   return (
     <>
       <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
-        <PeriodBadge label={g?.periodLabel || "This month"} />
-        <PeriodSelector value={period} onChange={onPeriodChange} />
+        <PeriodBadge label={g?.periodLabel || "All time"} />
+        <RangeFilter filters={filters} onChange={onFiltersChange} instructors={instructors} />
+        <Pager
+          page={filters.page}
+          total={Math.max(g?.groupExamRankTotal || 0, g?.studentPassRateTotal || 0)}
+          onPage={(page) => onFiltersChange({ page })}
+        />
       </div>
       <SecTitle>Exam statistics</SecTitle>
       <G cols={4}>
@@ -1499,7 +1567,7 @@ function ExamsPane({ branchId, period, onPeriodChange }) {
               </Card>
               <Card title="Group pass rate ranking" icon={ClipboardList}>
                 {(() => {
-                  const tot = groupRanking.reduce((a, x) => a + x.passed, 0);
+                  const tot = g?.groupPassedTotal ?? groupRanking.reduce((a, x) => a + x.passed, 0);
                   return (
                     <RankList
                       items={groupRanking.map((x) => ({
@@ -1670,10 +1738,26 @@ const TABS = [
 export default function Dashboard() {
   const { branchId } = useAuthStore();
   const [tab, setTab] = useState("overview");
-  // Shared period selection for Payments / Instructors / Exams — the only
-  // panes whose backend actually filters by date range today. Each pane
-  // keeps its own query key so switching tabs doesn't lose other tabs' data.
-  const [period, setPeriod] = useState("month");
+  // Shared filters for Students / Payments / Instructors / Exams: optional From/To
+  // date range (empty = all time), optional instructor, and the current page of
+  // the ranked lists. Any filter change goes back to page 1.
+  const [filters, setFilters] = useState({
+    from: "",
+    to: "",
+    instructorId: "",
+    page: 1,
+  });
+  const updateFilters = (patch) =>
+    setFilters((f) => ({ ...f, ...patch, page: patch.page ?? 1 }));
+
+  const { data: instrRes } = useQuery({
+    queryKey: ["dash-instructor-options", branchId],
+    queryFn: () => instructorsApi.getByBranch(branchId, { page: 1, pageSize: 200 }),
+    enabled: !!branchId,
+    staleTime: 5 * 60 * 1000,
+  });
+  const instrPayload = instrRes?.data?.data;
+  const instructors = Array.isArray(instrPayload) ? instrPayload : instrPayload?.items || [];
 
   return (
     <div className="p-6">
@@ -1706,30 +1790,34 @@ export default function Dashboard() {
           {tab === "students" && (
             <StudentsPane
               branchId={branchId}
-              period={period}
-              onPeriodChange={setPeriod}
+              filters={filters}
+              onFiltersChange={updateFilters}
+              instructors={instructors}
             />
           )}
           {tab === "groups" && <GroupsPane branchId={branchId} />}
           {tab === "payments" && (
             <PaymentsPane
               branchId={branchId}
-              period={period}
-              onPeriodChange={setPeriod}
+              filters={filters}
+              onFiltersChange={updateFilters}
+              instructors={instructors}
             />
           )}
           {tab === "instructors" && (
             <InstructorsPane
               branchId={branchId}
-              period={period}
-              onPeriodChange={setPeriod}
+              filters={filters}
+              onFiltersChange={updateFilters}
+              instructors={instructors}
             />
           )}
           {tab === "exams" && (
             <ExamsPane
               branchId={branchId}
-              period={period}
-              onPeriodChange={setPeriod}
+              filters={filters}
+              onFiltersChange={updateFilters}
+              instructors={instructors}
             />
           )}
           {tab === "waiting" && <WaitingPane branchId={branchId} />}

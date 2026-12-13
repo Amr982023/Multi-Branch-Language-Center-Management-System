@@ -82,9 +82,9 @@ public class DashboardService : IDashboardService
             totalRefunds, 0, overdueCount, byMethod));
     }
 
-    public async Task<ApiResponse<StudentSummaryResponse>> GetStudentSummaryAsync(Guid? branchId, string? period)
+    public async Task<ApiResponse<StudentSummaryResponse>> GetStudentSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate)
     {
-        var (from, to, _) = ResolvePeriod(period);
+        var (from, to, _) = ResolveRange(fromDate, toDate);
 
         var all = branchId.HasValue
             ? await _uow.Students.GetByBranchAsync(branchId.Value)
@@ -142,19 +142,32 @@ public class DashboardService : IDashboardService
             groups.Count(g => g.DeliveryMode?.Name == "OFFLINE")));
     }
 
-    private static (DateTime From, DateTime To, string Label) ResolvePeriod(string? period)
+    // Optional date range. No from/to => all time (no date restriction).
+    // from/to arrive as UTC (the frontend sends ISO strings ending in "Z"); AsUtc
+    // makes sure a Kind=Unspecified value can never reach Npgsql.
+    private static (DateTime From, DateTime To, string Label) ResolveRange(DateTime? fromDate, DateTime? toDate)
     {
-        var now = DateTime.UtcNow;
+        var f = fromDate.HasValue ? AsUtc(fromDate.Value) : AsUtc(new DateTime(2000, 1, 1));
+        var t = toDate.HasValue ? AsUtc(toDate.Value) : DateTime.UtcNow;
 
-        // FIX (spot 1/4): `new DateTime(now.Year, now.Month, 1)` builds a
-        // Kind=Unspecified DateTime even though `now` itself is Utc. Wrap it
-        // with AsUtc so the "This month" branch is safe to bind to Postgres.
-        return (period ?? "month").ToLowerInvariant() switch
-        {
-            "3months" => (now.AddMonths(-3), now, "Last 3 months"),
-            "year" => (now.AddYears(-1), now, "Last year"),
-            _ => (AsUtc(new DateTime(now.Year, now.Month, 1)), now, "This month"),
-        };
+        // A bare date (midnight) as "to" means the whole of that day.
+        if (toDate.HasValue && toDate.Value.TimeOfDay == TimeSpan.Zero)
+            t = t.AddDays(1).AddTicks(-1);
+
+        var label = !fromDate.HasValue && !toDate.HasValue
+            ? "All time"
+            : $"{(fromDate.HasValue ? f.ToString("dd MMM yyyy") : "Beginning")} - {(toDate.HasValue ? t.ToString("dd MMM yyyy") : "Today")}";
+
+        return (f, t, label);
+    }
+
+    private static (List<T> Items, int Total, int Page, int PageSize) Paginate<T>(
+        IEnumerable<T> source, int page, int pageSize)
+    {
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        page = Math.Max(page, 1);
+        var list = source as IList<T> ?? source.ToList();
+        return (list.Skip((page - 1) * pageSize).Take(pageSize).ToList(), list.Count, page, pageSize);
     }
 
     public async Task<ApiResponse<GroupSummaryRichResponse>> GetGroupSummaryRichAsync(Guid? branchId)
@@ -204,13 +217,21 @@ public class DashboardService : IDashboardService
     }
 
     public async Task<ApiResponse<PaymentSummaryRichResponse>> GetPaymentSummaryRichAsync(
-        Guid? branchId, string? period)
+        Guid? branchId, DateTime? fromDate, DateTime? toDate, Guid? instructorId, int page, int pageSize)
     {
-        var (from, to, label) = ResolvePeriod(period);
+        var (from, to, label) = ResolveRange(fromDate, toDate);
 
-        var payments = (await _uow.Payments.GetByPeriodAsync(from, to)).ToList();
-        if (branchId.HasValue)
-            payments = payments.Where(p => p.Enrollment.Group.BranchId == branchId.Value).ToList();
+        // Branch + optional instructor scope, applied to every payment set below.
+        List<Payment> ScopePayments(List<Payment> list)
+        {
+            if (branchId.HasValue)
+                list = list.Where(p => p.Enrollment.Group.BranchId == branchId.Value).ToList();
+            if (instructorId.HasValue)
+                list = list.Where(p => p.Enrollment.Group.InstructorId == instructorId.Value).ToList();
+            return list;
+        }
+
+        var payments = ScopePayments((await _uow.Payments.GetByPeriodAsync(from, to)).ToList());
 
         var totalCollected = payments.Sum(p => p.AmountPaid);
         var totalExpected = payments.Sum(p => p.AmountDue);
@@ -229,6 +250,8 @@ public class DashboardService : IDashboardService
                 .ToHashSet();
             allLedgers = allLedgers.Where(l => branchGroupIds.Contains(l.GroupId)).ToList();
         }
+        if (instructorId.HasValue)
+            allLedgers = allLedgers.Where(l => l.InstructorId == instructorId.Value).ToList();
         var totalCommissions = allLedgers.Sum(l => l.CommissionAmount);
         var netRevenue = totalCollected - totalCommissions;
 
@@ -236,7 +259,8 @@ public class DashboardService : IDashboardService
         var refunds = await _uow.Repository<RefundRecord>().Query()
             .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
             .Where(r => r.RefundDate >= from && r.RefundDate <= to &&
-                        (!branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value))
+                        (!branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value) &&
+                        (!instructorId.HasValue || r.Payment.Enrollment.Group.InstructorId == instructorId.Value))
             .ToListAsync();
         var totalRefunds = refunds.Sum(r => r.RefundAmount);
 
@@ -255,6 +279,15 @@ public class DashboardService : IDashboardService
         var debtsResult = await _paymentService.GetDebtsByBranchAsync(
             branchId ?? Guid.Empty, from, to);
         var debts = (debtsResult.Data ?? Enumerable.Empty<PaymentDebtResponse>()).ToList();
+        if (instructorId.HasValue)
+        {
+            var instructorGroupIds = (await _uow.Repository<Group>().Query()
+                    .Where(g => g.InstructorId == instructorId.Value)
+                    .Select(g => g.Id)
+                    .ToListAsync())
+                .ToHashSet();
+            debts = debts.Where(d => instructorGroupIds.Contains(d.GroupId)).ToList();
+        }
         var overdueCount = debts.Count(d => d.IsOverdue);
         var totalOutstandingBalance = debts.Where(d => !d.IsOverdue).Sum(d => d.Balance);
         var totalOverdueBalance = debts.Where(d => d.IsOverdue).Sum(d => d.Balance);
@@ -278,9 +311,7 @@ public class DashboardService : IDashboardService
         // FIX (spot 2/4): `new DateTime(DateTime.UtcNow.Year, 1, 1)` is
         // Kind=Unspecified. Wrap with AsUtc before it's used as a query bound.
         var yearStart = AsUtc(new DateTime(DateTime.UtcNow.Year, 1, 1));
-        var ytdPayments = (await _uow.Payments.GetByPeriodAsync(yearStart, DateTime.UtcNow)).ToList();
-        if (branchId.HasValue)
-            ytdPayments = ytdPayments.Where(p => p.Enrollment.Group.BranchId == branchId.Value).ToList();
+        var ytdPayments = ScopePayments((await _uow.Payments.GetByPeriodAsync(yearStart, DateTime.UtcNow)).ToList());
 
         var byMonthYTD = ytdPayments
             .GroupBy(p => p.PaymentDate.Month)
@@ -301,9 +332,7 @@ public class DashboardService : IDashboardService
             var yTo = AsUtc(y == DateTime.UtcNow.Year
                 ? DateTime.UtcNow
                 : new DateTime(y, 12, 31, 23, 59, 59));
-            var yearPayments = (await _uow.Payments.GetByPeriodAsync(yFrom, yTo)).ToList();
-            if (branchId.HasValue)
-                yearPayments = yearPayments.Where(p => p.Enrollment.Group.BranchId == branchId.Value).ToList();
+            var yearPayments = ScopePayments((await _uow.Payments.GetByPeriodAsync(yFrom, yTo)).ToList());
             if (yearPayments.Count > 0)
                 byYear.Add(new YearAmount(y, yearPayments.Sum(p => p.AmountPaid)));
         }
@@ -317,15 +346,14 @@ public class DashboardService : IDashboardService
             var monthStart = AsUtc(new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1).AddMonths(-i));
             var monthEnd = AsUtc(monthStart.AddMonths(1).AddTicks(-1));
 
-            var monthPayments = (await _uow.Payments.GetByPeriodAsync(monthStart, monthEnd)).ToList();
-            if (branchId.HasValue)
-                monthPayments = monthPayments.Where(p => p.Enrollment.Group.BranchId == branchId.Value).ToList();
+            var monthPayments = ScopePayments((await _uow.Payments.GetByPeriodAsync(monthStart, monthEnd)).ToList());
 
             // FIX: month-scoped refunds were also missing the branch filter.
             var monthRefunds = (await _uow.Repository<RefundRecord>().Query()
                     .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
                     .Where(r => r.RefundDate >= monthStart && r.RefundDate <= monthEnd &&
-                                (!branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value))
+                                (!branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value) &&
+                                (!instructorId.HasValue || r.Payment.Enrollment.Group.InstructorId == instructorId.Value))
                     .ToListAsync())
                 .Sum(r => r.RefundAmount);
 
@@ -337,16 +365,21 @@ public class DashboardService : IDashboardService
                 monthStart.ToString("MMM"), monthCollected, monthOutstanding, monthRefunds, monthOverdueCount));
         }
 
+        // ByGroup is the only long list in this pane: page it. Every KPI above is
+        // computed over the full filtered range, not the page.
+        var byGroupPage = Paginate(byGroup, page, pageSize);
+
         return ApiResponse<PaymentSummaryRichResponse>.Ok(new PaymentSummaryRichResponse(
             netRevenue, totalCollected, totalExpected, totalRefunds, totalCommissions,
             periodDeductions, cashInDrawerAfterPeriod, overdueCount,
-            byMethod, byGroup, byClosingType, byMonthYTD, byYear, monthlyTrend, label));
+            byMethod, byGroupPage.Items, byClosingType, byMonthYTD, byYear, monthlyTrend, label,
+            byGroupPage.Total, byGroupPage.Page, byGroupPage.PageSize));
     }
 
     public async Task<ApiResponse<InstructorSummaryRichResponse>> GetInstructorSummaryRichAsync(
-        Guid? branchId, string? period)
+        Guid? branchId, DateTime? fromDate, DateTime? toDate, Guid? instructorId, int page, int pageSize)
     {
-        var (from, to, label) = ResolvePeriod(period);
+        var (from, to, label) = ResolveRange(fromDate, toDate);
 
         var ledgersInRange = (await _uow.CommissionLedgers.FindAsync(
                 l => !l.IsAdjustment && l.CreatedAt >= from && l.CreatedAt <= to))
@@ -373,6 +406,13 @@ public class DashboardService : IDashboardService
             .Union(ledgersInRange.Select(l => l.InstructorId))
             .Distinct()
             .ToList();
+
+        // Optional single-instructor scope (commissions, sessions, closings).
+        if (instructorId.HasValue)
+        {
+            ledgersInRange = ledgersInRange.Where(l => l.InstructorId == instructorId.Value).ToList();
+            instructorIds = instructorIds.Where(id => id == instructorId.Value).ToList();
+        }
 
         var nameById = new Dictionary<Guid, string>();
 
@@ -428,6 +468,11 @@ public class DashboardService : IDashboardService
                 closingSessionCounts.GetValueOrDefault(resolvedInstructorId, 0) + 1;
         }
 
+        if (instructorId.HasValue)
+            closingSessionCounts = closingSessionCounts
+                .Where(kv => kv.Key == instructorId.Value)
+                .ToDictionary(kv => kv.Key, kv => kv.Value);
+
         await ResolveInstructorNamesAsync(closingSessionCounts.Keys);
 
         var instructorClosing = closingSessionCounts
@@ -437,36 +482,47 @@ public class DashboardService : IDashboardService
 
         var totalCommissions = commissionByInstructor.Values.Sum();
         var totalCollectedInRange = (await _uow.Payments.GetByPeriodAsync(from, to))
-            .Where(p => !branchId.HasValue || p.Enrollment.Group.BranchId == branchId.Value)
+            .Where(p => (!branchId.HasValue || p.Enrollment.Group.BranchId == branchId.Value) &&
+                        (!instructorId.HasValue || p.Enrollment.Group.InstructorId == instructorId.Value))
             .Sum(p => p.AmountPaid);
 
         var pendingClosings = (await _uow.GenericClosings.GetByBranchAsync(branchId ?? Guid.Empty))
-            .Count(c => c.Status != "PAID");
+            .Count(c => c.Status != "PAID" &&
+                        (!instructorId.HasValue || c.InstructorRows.Any(ir => ir.InstructorId == instructorId.Value)));
+
+        // Both ranking lists are paged; totals/shares stay over the full set.
+        var monthlyPage = Paginate(instructorMonthly, page, pageSize);
+        var closingPage = Paginate(instructorClosing, page, pageSize);
 
         return ApiResponse<InstructorSummaryRichResponse>.Ok(new InstructorSummaryRichResponse(
             totalCommissions, totalCollectedInRange - totalCommissions, pendingClosings,
-            instructorMonthly, instructorClosing, label));
+            monthlyPage.Items, closingPage.Items, label,
+            monthlyPage.Total, closingPage.Total,
+            instructorMonthly.Sum(x => x.Sessions), instructorClosing.Sum(x => x.Sessions),
+            monthlyPage.Page, monthlyPage.PageSize));
     }
 
     public async Task<ApiResponse<ExamSummaryRichResponse>> GetExamSummaryRichAsync(
-        Guid? branchId, string? period)
+        Guid? branchId, DateTime? fromDate, DateTime? toDate, Guid? instructorId, int page, int pageSize)
     {
-        var (from, to, label) = ResolvePeriod(period);
+        var (from, to, label) = ResolveRange(fromDate, toDate);
 
         var exams = (await _uow.Repository<Exam>().FindAsync(
                 e => e.ExamDate >= from && e.ExamDate <= to))
             .ToList();
 
-        if (branchId.HasValue)
+        // IDs only (branch and/or instructor scope): no group graph load needed.
+        HashSet<Guid>? scopedGroupIds = null;
+        if (branchId.HasValue || instructorId.HasValue)
         {
-            // IDs only: Groups.GetByBranchAsync loaded 11 joined tables plus every
-            // enrollment of every group just to read g.Id.
-            var branchGroupIds = (await _uow.Repository<Group>().Query()
-                    .Where(g => g.BranchId == branchId.Value)
+            var scoped = (await _uow.Repository<Group>().Query()
+                    .Where(g => (!branchId.HasValue || g.BranchId == branchId.Value) &&
+                                (!instructorId.HasValue || g.InstructorId == instructorId.Value))
                     .Select(g => g.Id)
                     .ToListAsync())
                 .ToHashSet();
-            exams = exams.Where(e => branchGroupIds.Contains(e.GroupId)).ToList();
+            scopedGroupIds = scoped;
+            exams = exams.Where(e => scoped.Contains(e.GroupId)).ToList();
         }
 
         var examIds = exams.Select(e => e.Id).ToHashSet();
@@ -486,7 +542,10 @@ public class DashboardService : IDashboardService
             !r.Passed && examById.TryGetValue(r.ExamId, out var ex) && ex.IsFinalExam);
 
         var certificatesIssued = (await _uow.Certificates.GetByBranchAsync(branchId ?? Guid.Empty))
-            .Count(c => c.IssuedAt >= from && c.IssuedAt <= to);
+            .Count(c => c.IssuedAt >= from && c.IssuedAt <= to &&
+                        (!instructorId.HasValue ||
+                         (scopedGroupIds != null && c.ExamResult?.Exam != null &&
+                          scopedGroupIds.Contains(c.ExamResult.Exam.GroupId))));
 
         var examsByType = new List<NameCount>
         {
@@ -544,9 +603,15 @@ public class DashboardService : IDashboardService
             .OrderByDescending(x => x.Rate)
             .ToList();
 
+        // Both ranking lists are paged; totals stay over the full set.
+        var rankPage = Paginate(passedByGroup, page, pageSize);
+        var studentPage = Paginate(studentPassRate, page, pageSize);
+
         return ApiResponse<ExamSummaryRichResponse>.Ok(new ExamSummaryRichResponse(
             examsThisMonth, avgPassRate, failedFinals, certificatesIssued,
-            examsByType, examsByResult, passedByGroup, studentPassRate, label));
+            examsByType, examsByResult, rankPage.Items, studentPage.Items, label,
+            rankPage.Total, studentPage.Total, passedByGroup.Sum(x => x.Passed),
+            rankPage.Page, rankPage.PageSize));
     }
 
     public async Task<ApiResponse<WaitingSummaryRichResponse>> GetWaitingSummaryRichAsync(Guid? branchId)

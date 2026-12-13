@@ -7,17 +7,17 @@ public interface IDashboardService
     Task<ApiResponse<GroupSummaryRichResponse>> GetGroupSummaryRichAsync(Guid? branchId);
 
     Task<ApiResponse<PaymentSummaryRichResponse>> GetPaymentSummaryRichAsync(
-        Guid? branchId, string? period);
+        Guid? branchId, DateTime? fromDate, DateTime? toDate, Guid? instructorId, int page, int pageSize);
 
     Task<ApiResponse<InstructorSummaryRichResponse>> GetInstructorSummaryRichAsync(
-        Guid? branchId, string? period);
+        Guid? branchId, DateTime? fromDate, DateTime? toDate, Guid? instructorId, int page, int pageSize);
 
     Task<ApiResponse<ExamSummaryRichResponse>> GetExamSummaryRichAsync(
-        Guid? branchId, string? period);
+        Guid? branchId, DateTime? fromDate, DateTime? toDate, Guid? instructorId, int page, int pageSize);
 
     Task<ApiResponse<WaitingSummaryRichResponse>> GetWaitingSummaryRichAsync(Guid? branchId);
     Task<ApiResponse<FinancialSummaryResponse>> GetFinancialSummaryAsync(Guid? branchId, DateTime from, DateTime to);
-    Task<ApiResponse<StudentSummaryResponse>> GetStudentSummaryAsync(Guid? branchId, string? period);
+    Task<ApiResponse<StudentSummaryResponse>> GetStudentSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate);
 
     Task<ApiResponse<GroupSummaryResponse>> GetGroupSummaryAsync(Guid? branchId);
     Task<ApiResponse<CashDrawerResponse>> GetCashDrawerAsync(Guid? branchId);

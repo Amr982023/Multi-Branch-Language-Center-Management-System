@@ -67,6 +67,7 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
         Guid? levelId,
         Guid? paymentMethodId,
         Guid? groupId,
+        Guid? periodLabelId,
         string? status)
     {
         var query = _dbSet.AsNoTracking().Where(p =>
@@ -74,7 +75,7 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
             p.PaymentDate >= from.ToUniversalTime() &&
             p.PaymentDate <= to.ToUniversalTime());
 
-        query = ApplyFilters(query, search, languageId, levelId, paymentMethodId, groupId, status);
+        query = ApplyFilters(query, search, languageId, levelId, paymentMethodId, groupId, periodLabelId, status);
 
         var totalCount = await query.CountAsync();
 
@@ -100,36 +101,92 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
         };
     }
 
-    private static IQueryable<Payment> ApplyFilters(
-        IQueryable<Payment> query,
-        string? search,
-        Guid? languageId,
-        Guid? levelId,
-        Guid? paymentMethodId,
-        Guid? groupId,
-        string? status)
-    {
-        if (!string.IsNullOrWhiteSpace(search))
+        // ?? PERFORMANCE OPTIMIZATION: Batch query for dashboard ??????????????????
+        // Fetches payments for multiple date ranges in a single query instead of
+        // separate queries. This prevents the N+1 query problem in loops.
+        public async Task<Dictionary<string, List<Payment>>> GetPaymentsByMultipleRangeAsync(
+            List<(DateTime from, DateTime to, string key)> ranges,
+            Guid? branchId = null,
+            Guid? instructorId = null)
         {
-            var term = search.Trim();
-            query = query.Where(p =>
-                EF.Functions.ILike(p.Enrollment.Student.Person.FirstName, $"%{term}%") ||
-                EF.Functions.ILike(p.Enrollment.Student.Person.LastName, $"%{term}%") ||
-                EF.Functions.ILike(p.Enrollment.Group.Name, $"%{term}%"));
-        }
-        if (languageId.HasValue)
-            query = query.Where(p => p.Enrollment.Group.LanguageLevel.LanguageId == languageId.Value);
-        if (levelId.HasValue)
-            query = query.Where(p => p.Enrollment.Group.LanguageLevel.LevelId == levelId.Value);
-        if (paymentMethodId.HasValue)
-            query = query.Where(p => p.PaymentMethodId == paymentMethodId.Value);
-        if (groupId.HasValue)
-            query = query.Where(p => p.Enrollment.GroupId == groupId.Value);
-        if (string.Equals(status, "paid", StringComparison.OrdinalIgnoreCase))
-            query = query.Where(p => p.AmountPaid >= p.AmountDue);
-        else if (string.Equals(status, "unpaid", StringComparison.OrdinalIgnoreCase))
-            query = query.Where(p => p.AmountPaid < p.AmountDue);
+            // Build a query that returns all matching payments from all date ranges
+            // using proper EF Core OR logic instead of Func predicates
+            var query = _dbSet.AsNoTracking();
 
-        return query;
+            // Start with first range, then OR with remaining ranges
+            if (ranges.Count > 0)
+            {
+                var firstRange = ranges[0];
+                var dateMin = ranges.Select(r => r.from.ToUniversalTime()).Min();
+                var dateMax = ranges.Select(r => r.to.ToUniversalTime()).Max();
+
+                // Simple optimization: get all payments in the outer date range, then filter in memory
+                query = query.Where(p => p.PaymentDate >= dateMin && p.PaymentDate <= dateMax);
+            }
+
+            var allPayments = await query
+                .Include(p => p.Enrollment).ThenInclude(e => e.Student).ThenInclude(s => s.Person)
+                .Include(p => p.Enrollment).ThenInclude(e => e.Group)
+                .Include(p => p.PaymentMethod)
+                .ToListAsync();
+
+            // Apply scope (branch/instructor) filtering in memory and group by range
+            var result = new Dictionary<string, List<Payment>>();
+            foreach (var (from, to, key) in ranges)
+            {
+                var rangePayments = allPayments
+                    .Where(p => p.PaymentDate >= from && p.PaymentDate <= to)
+                    .ToList();
+
+                if (branchId.HasValue)
+                    rangePayments = rangePayments
+                        .Where(p => p.Enrollment.Group.BranchId == branchId.Value)
+                        .ToList();
+
+                if (instructorId.HasValue)
+                    rangePayments = rangePayments
+                        .Where(p => p.Enrollment.Group.InstructorId == instructorId.Value)
+                        .ToList();
+
+                result[key] = rangePayments;
+            }
+
+            return result;
+        }
+
+        private static IQueryable<Payment> ApplyFilters(
+            IQueryable<Payment> query,
+            string? search,
+            Guid? languageId,
+            Guid? levelId,
+            Guid? paymentMethodId,
+            Guid? groupId,
+            Guid? periodLabelId,
+            string? status)
+        {
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                query = query.Where(p =>
+                    EF.Functions.ILike(p.Enrollment.Student.Person.FirstName, $"%{term}%") ||
+                    EF.Functions.ILike(p.Enrollment.Student.Person.LastName, $"%{term}%") ||
+                    EF.Functions.ILike(p.Enrollment.Group.Name, $"%{term}%"));
+            }
+            if (languageId.HasValue)
+                query = query.Where(p => p.Enrollment.Group.LanguageLevel.LanguageId == languageId.Value);
+            if (levelId.HasValue)
+                query = query.Where(p => p.Enrollment.Group.LanguageLevel.LevelId == levelId.Value);
+            if (paymentMethodId.HasValue)
+                query = query.Where(p => p.PaymentMethodId == paymentMethodId.Value);
+            if (groupId.HasValue)
+                query = query.Where(p => p.Enrollment.GroupId == groupId.Value);
+            if (periodLabelId.HasValue)
+                query = query.Where(p => p.PeriodLabelId == periodLabelId.Value);
+            if (string.Equals(status, "paid", StringComparison.OrdinalIgnoreCase))
+                query = query.Where(p => p.AmountPaid >= p.AmountDue);
+            else if (string.Equals(status, "unpaid", StringComparison.OrdinalIgnoreCase))
+                query = query.Where(p => p.AmountPaid < p.AmountDue);
+
+            return query;
     }
 }

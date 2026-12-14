@@ -62,10 +62,10 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
             .Include(c => c.Payment)
             .OrderByDescending(c => c.CreatedAt)
             .ThenByDescending(c => c.Id)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync();
+                     .Skip((page - 1) * pageSize)
+                        .Take(pageSize)
+                        .ToListAsync();
 
-        return (items, totalCount);
-    }
-}
+                    return (items, totalCount);
+                }
+            }

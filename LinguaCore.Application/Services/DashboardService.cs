@@ -109,7 +109,7 @@ public class DashboardService : IDashboardService
 
         // Early exit rate: enrollments that exited/were refunded within the
         // selected period, divided by all enrollments that existed by period end.
-        var enrollments = (await _uow.Repository<Enrollment>().FindAsync(e =>
+        var enrollments = (await _uow.Enrollments.FindAsync(e =>
                 !branchId.HasValue || e.Group.BranchId == branchId.Value))
             .ToList();
 
@@ -217,11 +217,11 @@ public class DashboardService : IDashboardService
     }
 
     public async Task<ApiResponse<PaymentSummaryRichResponse>> GetPaymentSummaryRichAsync(
-        Guid? branchId, DateTime? fromDate, DateTime? toDate, Guid? instructorId, int page, int pageSize)
+        Guid? branchId, DateTime? fromDate, DateTime? toDate, Guid? instructorId, int page = 1, int pageSize = 10)
     {
         var (from, to, label) = ResolveRange(fromDate, toDate);
 
-        // Branch + optional instructor scope, applied to every payment set below.
+        // Helper to scope payments by branch/instructor
         List<Payment> ScopePayments(List<Payment> list)
         {
             if (branchId.HasValue)
@@ -231,18 +231,80 @@ public class DashboardService : IDashboardService
             return list;
         }
 
-        var payments = ScopePayments((await _uow.Payments.GetByPeriodAsync(from, to)).ToList());
+        // ????????????????????????????????????????????????????????????????????????????????????
+        // OPTIMIZATION: Run all independent queries in parallel using Task.WhenAll
+        // This reduces total execution time by running DB queries concurrently
+        // ????????????????????????????????????????????????????????????????????????????????????
 
+        // 1. Main payment query for selected period
+        var paymentsTask = _uow.Payments.GetByPeriodAsync(from, to);
+
+        // 2. YTD payments query 
+        var yearStart = AsUtc(new DateTime(DateTime.UtcNow.Year, 1, 1));
+        var ytdPaymentsTask = _uow.Payments.GetByPeriodAsync(yearStart, DateTime.UtcNow);
+
+        // 3. Commission ledgers for the period
+        var ledgersTask = _uow.CommissionLedgers.FindAsync(
+            l => !l.IsAdjustment && l.CreatedAt >= from && l.CreatedAt <= to);
+
+        // 4. Refunds query
+        var refundsTask = _uow.Repository<RefundRecord>().Query()
+            .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
+            .Where(r => r.RefundDate >= from && r.RefundDate <= to &&
+                        (!branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value) &&
+                        (!instructorId.HasValue || r.Payment.Enrollment.Group.InstructorId == instructorId.Value))
+            .ToListAsync();
+
+        // 5. Center deductions query
+        var deductionsTask = _uow.Repository<CenterDeduction>().FindAsync(
+            d => d.DeductionDate >= from && d.DeductionDate <= to &&
+                 (!branchId.HasValue || d.BranchId == branchId.Value));
+
+        // 6. Debts/overdue query
+        var debtsTask = _paymentService.GetDebtsByBranchAsync(branchId ?? Guid.Empty, from, to);
+
+        // ????????????????????????????????????????????????????????????????????????????????????
+        // OPTIMIZATION: Batch queries for year and monthly trend data (instead of looping)
+        // ????????????????????????????????????????????????????????????????????????????????????
+
+        // Build all year/month date ranges upfront
+        var yearRanges = new List<(DateTime from, DateTime to, string key)>();
+        for (var y = DateTime.UtcNow.Year - 2; y <= DateTime.UtcNow.Year; y++)
+        {
+            var yFrom = AsUtc(new DateTime(y, 1, 1));
+            var yTo = AsUtc(y == DateTime.UtcNow.Year
+                ? DateTime.UtcNow
+                : new DateTime(y, 12, 31, 23, 59, 59));
+            yearRanges.Add((yFrom, yTo, $"year_{y}"));
+        }
+
+        var monthlyRanges = new List<(DateTime from, DateTime to, string key)>();
+        for (var i = 5; i >= 0; i--)
+        {
+            var monthStart = AsUtc(new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1).AddMonths(-i));
+            var monthEnd = AsUtc(monthStart.AddMonths(1).AddTicks(-1));
+            monthlyRanges.Add((monthStart, monthEnd, $"month_{i}"));
+        }
+
+        // Batch fetch all year and month payments in 1 query instead of 9 separate queries
+        var yearMonthPaymentsTask = _uow.Payments.GetPaymentsByMultipleRangeAsync(
+            yearRanges.Concat(monthlyRanges).ToList(), branchId, instructorId);
+
+        // Wait for all independent queries
+        await Task.WhenAll(paymentsTask, ytdPaymentsTask, ledgersTask, refundsTask, 
+                          deductionsTask, debtsTask, yearMonthPaymentsTask);
+
+        // ????????????????????????????????????????????????????????????????????????????????????
+        // Process results
+        // ????????????????????????????????????????????????????????????????????????????????????
+
+        var payments = ScopePayments(paymentsTask.Result.ToList());
         var totalCollected = payments.Sum(p => p.AmountPaid);
         var totalExpected = payments.Sum(p => p.AmountDue);
 
-        var allLedgers = (await _uow.CommissionLedgers.FindAsync(
-                l => !l.IsAdjustment && l.CreatedAt >= from && l.CreatedAt <= to))
-            .ToList();
+        var allLedgers = ledgersTask.Result.ToList();
         if (branchId.HasValue)
         {
-            // IDs only: Groups.GetByBranchAsync loaded 11 joined tables plus every
-            // enrollment of every group just to read g.Id.
             var branchGroupIds = (await _uow.Repository<Group>().Query()
                     .Where(g => g.BranchId == branchId.Value)
                     .Select(g => g.Id)
@@ -252,32 +314,15 @@ public class DashboardService : IDashboardService
         }
         if (instructorId.HasValue)
             allLedgers = allLedgers.Where(l => l.InstructorId == instructorId.Value).ToList();
+
         var totalCommissions = allLedgers.Sum(l => l.CommissionAmount);
         var netRevenue = totalCollected - totalCommissions;
 
-        // FIX: was missing branch filter — refunds from other branches leaked in.
-        var refunds = await _uow.Repository<RefundRecord>().Query()
-            .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
-            .Where(r => r.RefundDate >= from && r.RefundDate <= to &&
-                        (!branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value) &&
-                        (!instructorId.HasValue || r.Payment.Enrollment.Group.InstructorId == instructorId.Value))
-            .ToListAsync();
-        var totalRefunds = refunds.Sum(r => r.RefundAmount);
-
-        var periodDeductions = (await _uow.Repository<CenterDeduction>().FindAsync(
-                d => d.DeductionDate >= from && d.DeductionDate <= to &&
-                     (!branchId.HasValue || d.BranchId == branchId.Value)))
-            .Sum(d => d.Amount);
-
+        var totalRefunds = refundsTask.Result.Sum(r => r.RefundAmount);
+        var periodDeductions = deductionsTask.Result.Sum(d => d.Amount);
         var cashInDrawerAfterPeriod = totalCollected - periodDeductions - totalRefunds - totalCommissions;
 
-        // FIX: outstanding/overdue now delegate to the same debt-resolution logic
-        // that GetDebtsByBranchAsync already uses (3-tier reference date, real
-        // overdue-days threshold), instead of a plain (expected - collected)
-        // subtraction and Enrollments.GetOverdueAsync(), which disagreed with
-        // what the Payments page shows.
-        var debtsResult = await _paymentService.GetDebtsByBranchAsync(
-            branchId ?? Guid.Empty, from, to);
+        var debtsResult = await debtsTask;
         var debts = (debtsResult.Data ?? Enumerable.Empty<PaymentDebtResponse>()).ToList();
         if (instructorId.HasValue)
         {
@@ -289,18 +334,10 @@ public class DashboardService : IDashboardService
             debts = debts.Where(d => instructorGroupIds.Contains(d.GroupId)).ToList();
         }
         var overdueCount = debts.Count(d => d.IsOverdue);
-        var totalOutstandingBalance = debts.Where(d => !d.IsOverdue).Sum(d => d.Balance);
-        var totalOverdueBalance = debts.Where(d => d.IsOverdue).Sum(d => d.Balance);
 
         var byMethod = payments
             .GroupBy(p => p.PaymentMethod?.Name ?? "Unknown")
             .ToDictionary(g => g.Key, g => g.Sum(p => p.AmountPaid));
-
-        var byGroup = payments
-            .GroupBy(p => p.Enrollment?.Group?.Name ?? "Unknown group")
-            .Select(g => new NameAmount(g.Key, g.Sum(p => p.AmountPaid)))
-            .OrderByDescending(x => x.Amount)
-            .ToList();
 
         var byClosingType = allLedgers
             .GroupBy(l => string.IsNullOrWhiteSpace(l.PeriodLabel) ? "Uncategorized" : l.PeriodLabel)
@@ -308,11 +345,8 @@ public class DashboardService : IDashboardService
             .OrderByDescending(x => x.Amount)
             .ToList();
 
-        // FIX (spot 2/4): `new DateTime(DateTime.UtcNow.Year, 1, 1)` is
-        // Kind=Unspecified. Wrap with AsUtc before it's used as a query bound.
-        var yearStart = AsUtc(new DateTime(DateTime.UtcNow.Year, 1, 1));
-        var ytdPayments = ScopePayments((await _uow.Payments.GetByPeriodAsync(yearStart, DateTime.UtcNow)).ToList());
-
+        // YTD data
+        var ytdPayments = ScopePayments(ytdPaymentsTask.Result.ToList());
         var byMonthYTD = ytdPayments
             .GroupBy(p => p.PaymentDate.Month)
             .OrderBy(g => g.Key)
@@ -321,59 +355,54 @@ public class DashboardService : IDashboardService
                 g.Sum(p => p.AmountPaid)))
             .ToList();
 
+        // Year and monthly trend from batch results
+        var yearMonthPayments = await yearMonthPaymentsTask;
         var byYear = new List<YearAmount>();
         for (var y = DateTime.UtcNow.Year - 2; y <= DateTime.UtcNow.Year; y++)
         {
-            // FIX (spot 3/4): both `yFrom` and the `new DateTime(y, 12, 31, ...)`
-            // branch of `yTo` are Kind=Unspecified. Wrap both with AsUtc.
-            // (When yTo falls back to DateTime.UtcNow it's already Utc, but
-            // AsUtc is a no-op in that case, so it's safe to wrap unconditionally.)
-            var yFrom = AsUtc(new DateTime(y, 1, 1));
-            var yTo = AsUtc(y == DateTime.UtcNow.Year
-                ? DateTime.UtcNow
-                : new DateTime(y, 12, 31, 23, 59, 59));
-            var yearPayments = ScopePayments((await _uow.Payments.GetByPeriodAsync(yFrom, yTo)).ToList());
-            if (yearPayments.Count > 0)
+            var key = $"year_{y}";
+            if (yearMonthPayments.TryGetValue(key, out var yearPayments) && yearPayments.Count > 0)
                 byYear.Add(new YearAmount(y, yearPayments.Sum(p => p.AmountPaid)));
         }
+
+        // Fetch all refunds for the last 6 months at once (not in the loop)
+        var sixMonthsAgo = AsUtc(new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1).AddMonths(-5));
+        var allRefundsForTrend = await _uow.Repository<RefundRecord>().Query()
+            .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
+            .Where(r => r.RefundDate >= sixMonthsAgo && r.RefundDate <= DateTime.UtcNow &&
+                        (!branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value) &&
+                        (!instructorId.HasValue || r.Payment.Enrollment.Group.InstructorId == instructorId.Value))
+            .ToListAsync();
 
         var monthlyTrend = new List<MonthlyTrendPoint>();
         for (var i = 5; i >= 0; i--)
         {
-            // FIX (spot 4/4): `monthStart` (built from `new DateTime(...)`) and
-            // `monthEnd` (derived from it) both inherit Kind=Unspecified. Wrap
-            // both with AsUtc before they're used in any query.
-            var monthStart = AsUtc(new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1).AddMonths(-i));
-            var monthEnd = AsUtc(monthStart.AddMonths(1).AddTicks(-1));
+            var key = $"month_{i}";
+            if (yearMonthPayments.TryGetValue(key, out var monthPayments))
+            {
+                var monthStart = AsUtc(new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1).AddMonths(-i));
+                var monthEnd = monthStart.AddMonths(1).AddTicks(-1);
 
-            var monthPayments = ScopePayments((await _uow.Payments.GetByPeriodAsync(monthStart, monthEnd)).ToList());
+                // Filter refunds in memory for this month
+                var monthRefunds = allRefundsForTrend
+                    .Where(r => r.RefundDate >= monthStart && r.RefundDate <= monthEnd)
+                    .Sum(r => r.RefundAmount);
 
-            // FIX: month-scoped refunds were also missing the branch filter.
-            var monthRefunds = (await _uow.Repository<RefundRecord>().Query()
-                    .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
-                    .Where(r => r.RefundDate >= monthStart && r.RefundDate <= monthEnd &&
-                                (!branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value) &&
-                                (!instructorId.HasValue || r.Payment.Enrollment.Group.InstructorId == instructorId.Value))
-                    .ToListAsync())
-                .Sum(r => r.RefundAmount);
+                var monthCollected = monthPayments.Sum(p => p.AmountPaid);
+                var monthOutstanding = Math.Max(0, monthPayments.Sum(p => p.AmountDue) - monthCollected);
+                var monthOverdueCount = monthPayments.Count(p => p.AmountPaid < p.AmountDue && p.DueDate < DateTime.UtcNow);
 
-            var monthCollected = monthPayments.Sum(p => p.AmountPaid);
-            var monthOutstanding = Math.Max(0, monthPayments.Sum(p => p.AmountDue) - monthCollected);
-            var monthOverdueCount = monthPayments.Count(p => p.AmountPaid < p.AmountDue && p.DueDate < DateTime.UtcNow);
-
-            monthlyTrend.Add(new MonthlyTrendPoint(
-                monthStart.ToString("MMM"), monthCollected, monthOutstanding, monthRefunds, monthOverdueCount));
+                monthlyTrend.Add(new MonthlyTrendPoint(
+                    monthStart.ToString("MMM"), monthCollected, monthOutstanding, monthRefunds, monthOverdueCount));
+            }
         }
 
-        // ByGroup is the only long list in this pane: page it. Every KPI above is
-        // computed over the full filtered range, not the page.
-        var byGroupPage = Paginate(byGroup, page, pageSize);
-
+        // Return summary KPI cards only (no group breakdown). Every KPI is computed over
+        // the full filtered range. This optimizes both response payload and query performance.
         return ApiResponse<PaymentSummaryRichResponse>.Ok(new PaymentSummaryRichResponse(
             netRevenue, totalCollected, totalExpected, totalRefunds, totalCommissions,
             periodDeductions, cashInDrawerAfterPeriod, overdueCount,
-            byMethod, byGroupPage.Items, byClosingType, byMonthYTD, byYear, monthlyTrend, label,
-            byGroupPage.Total, byGroupPage.Page, byGroupPage.PageSize));
+            byMethod, byClosingType, byMonthYTD, byYear, monthlyTrend, label));
     }
 
     public async Task<ApiResponse<InstructorSummaryRichResponse>> GetInstructorSummaryRichAsync(

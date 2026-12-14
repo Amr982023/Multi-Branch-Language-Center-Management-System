@@ -26,5 +26,12 @@ public interface IPaymentRepository : IGenericRepository<Payment>
         Guid? levelId,
         Guid? paymentMethodId,
         Guid? groupId,
+        Guid? periodLabelId,
         string? status);
+
+    // ?? New: batch query for multiple date ranges (dashboard optimization) ??
+    Task<Dictionary<string, List<Payment>>> GetPaymentsByMultipleRangeAsync(
+        List<(DateTime from, DateTime to, string key)> ranges,
+        Guid? branchId = null,
+        Guid? instructorId = null);
 }

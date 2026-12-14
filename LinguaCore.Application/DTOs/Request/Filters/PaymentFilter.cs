@@ -17,6 +17,7 @@ namespace LinguaCore.Application.DTOs.Request.Filters
     Guid? LevelId = null,
     Guid? PaymentMethodId = null,
     Guid? GroupId = null,
+    Guid? PeriodLabelId = null,            // NEW: Filter by period label (e.g., "June 2024")
     string? Status = null // "paid" | "unpaid" | null
 );
 

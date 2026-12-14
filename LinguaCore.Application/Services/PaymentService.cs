@@ -293,17 +293,18 @@ public class PaymentService : IPaymentService
         // ── DTO unpacking happens here, at the service layer — the repository
         // only ever sees plain parameters. ─────────────────────────────────────
         var result = await _uow.Payments.GetByPeriodPagedAsync(
-            req.BranchId,
-            from,
-            to,
-            req.Page,
-            req.PageSize,
-            req.Search,
-            req.LanguageId,
-            req.LevelId,
-            req.PaymentMethodId,
-            req.GroupId,
-            req.Status);
+           req.BranchId,
+           from,
+           to,
+           req.Page,
+           req.PageSize,
+           req.Search,
+           req.LanguageId,
+           req.LevelId,
+           req.PaymentMethodId,
+           req.GroupId,
+           req.PeriodLabelId,
+           req.Status);
 
         var mapped = new PagedResults<PaymentResponse>
         {

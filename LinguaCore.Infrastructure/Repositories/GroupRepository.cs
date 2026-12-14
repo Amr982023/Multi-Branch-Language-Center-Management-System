@@ -30,6 +30,7 @@ public class GroupRepository : GenericRepository<Group>, IGroupRepository
             .Include(g => g.GroupStatus)
             .Include(g => g.Branch)
             .Include(g => g.Enrollments)
+                .ThenInclude(e => e.EnrollStatus)
             .ToListAsync();
     }
 
@@ -78,6 +79,7 @@ public class GroupRepository : GenericRepository<Group>, IGroupRepository
             .Include(g => g.GroupStatus)
             .Include(g => g.Branch)
             .Include(g => g.Enrollments)
+                .ThenInclude(e => e.EnrollStatus)
             .OrderBy(g => g.Name)
             .ThenBy(g => g.Id)
             .Skip((page - 1) * pageSize)

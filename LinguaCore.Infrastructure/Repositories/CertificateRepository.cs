@@ -11,7 +11,8 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
 
     public async Task<IEnumerable<Certificate>> GetByBranchAsync(Guid branchId)
         => await _dbSet
-            .AsNoTracking()   // read-only: CertificateService/DashboardService only map or count
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(c => c.Student).ThenInclude(s => s.Person)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -24,7 +25,8 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
 
     public async Task<Certificate?> GetWithDetailsAsync(Guid id)
         => await _dbSet
-            .AsNoTracking()   // read-only: CertificateService.GetByIdAsync only maps it
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(c => c.Student).ThenInclude(s => s.Person)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -34,6 +36,8 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
             .FirstOrDefaultAsync(c => c.Id == id);
     public async Task<IEnumerable<Certificate>> GetByStudentAsync(Guid studentId)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Level)
             .Include(c => c.ExamResult)
@@ -43,6 +47,7 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
 
     public async Task<Certificate?> GetBySerialNumberAsync(string serialNumber)
         => await _dbSet
+            .AsNoTracking()
             .Include(c => c.Student).ThenInclude(s => s.Person)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -82,6 +87,7 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
         var totalCount = await query.CountAsync();
 
         var items = await query
+            .AsSplitQuery()
             .Include(c => c.Student).ThenInclude(s => s.Person)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(c => c.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -89,7 +95,7 @@ public class CertificateRepository : GenericRepository<Certificate>, ICertificat
                 .ThenInclude(r => r!.Exam)
                     .ThenInclude(e => e!.Group)
             .OrderByDescending(c => c.IssuedAt)
-            .ThenByDescending(c => c.Id)   // tiebreaker: stable paging for equal IssuedAt
+            .ThenByDescending(c => c.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

@@ -17,6 +17,8 @@ namespace LinguaCore.Infrastructure.Repositories
 
         public async Task<IEnumerable<RefundRecord>> GetByBranchAsync(Guid branchId)
             => await _dbSet
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(r => r.Student).ThenInclude(s => s.Person)
                 .Include(r => r.Payment)
                     .ThenInclude(p => p.Enrollment)

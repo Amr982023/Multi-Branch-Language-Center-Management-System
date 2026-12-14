@@ -6,6 +6,19 @@ using LinguaCore.Infrastructure.Data;
 
 namespace LinguaCore.Infrastructure.Repositories;
 
+/// <summary>
+/// Base generic repository for all entities.
+/// 
+/// PERFORMANCE OPTIMIZATION BEST PRACTICES:
+/// 1. All repository subclasses should OVERRIDE GetByIdAsync() with explicit .Include() chains
+///    to avoid N+1 queries when accessing navigation properties.
+/// 2. Use AsNoTracking() for read-only queries to reduce memory and ChangeTracker overhead.
+/// 3. Use AsSplitQuery() for queries with collection navigation properties to avoid cartesian explosions.
+/// 4. Apply all .Include() BEFORE .Skip()/.Take() to paginate correctly.
+/// 5. Use .Select() (projections) instead of entity materialization when possible to reduce network transfer.
+/// 6. Apply WHERE filters early, BEFORE .Include() chains, then count before pagination.
+/// 7. Add tiebreaker (Id) in .OrderBy() for deterministic pagination.
+/// </summary>
 public class GenericRepository<T> : IGenericRepository<T> where T : BaseEntity
 {
     protected readonly AppDbContext _context;
@@ -17,17 +30,21 @@ public class GenericRepository<T> : IGenericRepository<T> where T : BaseEntity
         _dbSet   = context.Set<T>();
     }
 
+    /// <summary>
+    /// Gets entity by ID. NOTE: Subclasses should override this method with explicit
+    /// .Include() chains to prevent N+1 queries when accessing navigation properties.
+    /// </summary>
     public async Task<T?> GetByIdAsync(Guid id)
         => await _dbSet.FindAsync(id);
 
     public async Task<IEnumerable<T>> GetAllAsync()
-        => await _dbSet.ToListAsync();
+        => await _dbSet.AsNoTracking().ToListAsync();
 
     public async Task<IEnumerable<T>> FindAsync(Expression<Func<T, bool>> predicate)
-        => await _dbSet.Where(predicate).ToListAsync();
+        => await _dbSet.Where(predicate).AsNoTracking().ToListAsync();
 
     public async Task<T?> FirstOrDefaultAsync(Expression<Func<T, bool>> predicate)
-        => await _dbSet.FirstOrDefaultAsync(predicate);
+        => await _dbSet.AsNoTracking().FirstOrDefaultAsync(predicate);
 
     public async Task AddAsync(T entity)
         => await _dbSet.AddAsync(entity);

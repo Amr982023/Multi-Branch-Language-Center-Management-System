@@ -14,7 +14,7 @@ public class InstructorRepository : GenericRepository<Instructor>, IInstructorRe
         string? search = null, Guid? languageId = null, bool? isActive = null)
     {
         // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
-        var query = _dbSet.Where(i => i.BranchId == branchId);
+        var query = _dbSet.AsNoTracking().Where(i => i.BranchId == branchId);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -35,9 +35,9 @@ public class InstructorRepository : GenericRepository<Instructor>, IInstructorRe
         // land on different rows, mismatching instructors and their languages.
         // Id makes the order total.
         var items = await query
+            .AsSplitQuery()
             .Include(i => i.Person)
             .Include(i => i.InstructorLanguages).ThenInclude(il => il.Language)
-            .AsSplitQuery()
             .OrderBy(i => i.Person.FirstName).ThenBy(i => i.Person.LastName).ThenBy(i => i.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
@@ -48,6 +48,8 @@ public class InstructorRepository : GenericRepository<Instructor>, IInstructorRe
 
     public async Task<Instructor?> GetWithDetailsAsync(Guid id)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(i => i.Person)
             .Include(i => i.Branch)
             .Include(i => i.InstructorLanguages).ThenInclude(il => il.Language)
@@ -57,6 +59,7 @@ public class InstructorRepository : GenericRepository<Instructor>, IInstructorRe
 
     public async Task<IEnumerable<Instructor>> GetByLanguageAsync(Guid languageId)
         => await _dbSet
+            .AsNoTracking()
             .Include(i => i.Person)
             .Include(i => i.InstructorLanguages)
             .Where(i => i.InstructorLanguages.Any(il => il.LanguageId == languageId))

@@ -11,17 +11,28 @@ public class SessionRepository : GenericRepository<Session>, ISessionRepository
 
     public async Task<IEnumerable<Session>> GetByGroupAsync(Guid groupId)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(s => s.Instructor).ThenInclude(i => i.Person)
             .Include(s => s.Hall)
             .Include(s => s.ZoomAccount)
-            .Include(s => s.Group).ThenInclude(g=>g.Hall).Include(g => g.ZoomAccount)
-
+            .Include(s => s.Group).ThenInclude(g => g.Hall)
+            .Include(s => s.Group).ThenInclude(g => g.ZoomAccount)
+            .Include(s => s.Group).ThenInclude(g => g.DeliveryMode)
+            .Include(s => s.Group).ThenInclude(g => g.GroupCategory)
+            .Include(s => s.Group).ThenInclude(g => g.GroupStatus)
+            .Include(s => s.Group).ThenInclude(g => g.GroupType)
+            .Include(s => s.Group).ThenInclude(g => g.Instructor).ThenInclude(i => i.Person)
+            .Include(s => s.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
+            .Include(s => s.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
+            .Include(s => s.PeriodLabel)
             .Where(s => s.GroupId == groupId)
             .OrderByDescending(s => s.ScheduledDate)
             .ToListAsync();
 
     public async Task<IEnumerable<Session>> GetByInstructorAsync(Guid instructorId)
         => await _dbSet
+            .AsNoTracking()
             .Include(s => s.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(s => s.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
             .Where(s => s.InstructorId == instructorId)
@@ -30,7 +41,10 @@ public class SessionRepository : GenericRepository<Session>, ISessionRepository
 
     public async Task<IEnumerable<Session>> GetByHallAsync(Guid hallId, DateTime? from = null, DateTime? to = null)
         => await _dbSet
+            .AsNoTracking()
             .Include(s => s.Group)
+            .Include(s => s.Instructor).ThenInclude(i => i.Person)
+            .Include(s => s.PeriodLabel)
             .Where(s => (s.HallId == hallId || (s.HallId == null && s.Group.HallId == hallId))
                      && s.Status != "CANCELLED"
                      && (from == null || s.ScheduledDate >= from)
@@ -40,7 +54,10 @@ public class SessionRepository : GenericRepository<Session>, ISessionRepository
 
     public async Task<IEnumerable<Session>> GetByZoomAccountAsync(Guid zoomAccountId, DateTime? from = null, DateTime? to = null)
         => await _dbSet
+            .AsNoTracking()
             .Include(s => s.Group)
+            .Include(s => s.Instructor).ThenInclude(i => i.Person)
+            .Include(s => s.PeriodLabel)
             .Where(s => (s.ZoomAccountId == zoomAccountId || (s.ZoomAccountId == null && s.Group.ZoomAccountId == zoomAccountId))
                      && s.Status != "CANCELLED"
                      && (from == null || s.ScheduledDate >= from)
@@ -71,7 +88,7 @@ public class SessionRepository : GenericRepository<Session>, ISessionRepository
     string? search = null)
     {
         // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
-        var query = _dbSet.Where(s => s.Group.BranchId == branchId);
+        var query = _dbSet.AsNoTracking().Where(s => s.Group.BranchId == branchId);
 
         if (!string.IsNullOrWhiteSpace(status))
             query = query.Where(s => s.Status == status);
@@ -112,6 +129,7 @@ public class SessionRepository : GenericRepository<Session>, ISessionRepository
     public async Task<(int Scheduled, int Completed, int Cancelled)> GetStatsByBranchAsync(Guid branchId)
     {
         var counts = await _dbSet
+            .AsNoTracking()
             .Where(s => s.Group.BranchId == branchId)
             .GroupBy(s => s.Status)
             .Select(g => new { Status = g.Key, Count = g.Count() })

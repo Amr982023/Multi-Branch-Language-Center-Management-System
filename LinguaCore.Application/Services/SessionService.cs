@@ -545,10 +545,18 @@ public class SessionService : ISessionService
         await _uow.Attendances.AddAsync(record);
         await _uow.SaveChangesAsync();
 
-        var student = await _uow.Students.GetWithDetailsAsync(req.StudentId);
+        // OPTIMIZATION: Fetch only name instead of full Student graph (GetWithDetailsAsync).
+        // Saves ~40 joins and 15+ included entities (Branch, Goal, Enrollments, Certificates, etc.).
+        var studentName = await _uow.Repository<Student>().Query()
+            .AsNoTracking()
+            .Where(s => s.Id == req.StudentId)
+            .Select(s => new { s.Person.FirstName, s.Person.LastName })
+            .FirstOrDefaultAsync();
+
+        var nameStr = studentName is null ? "" : $"{studentName.FirstName} {studentName.LastName}";
         return ApiResponse<AttendanceResponse>.Ok(new AttendanceResponse(
             record.Id, record.SessionId, record.StudentId,
-            student is null ? "" : $"{student.Person.FirstName} {student.Person.LastName}",
+            nameStr,
             record.Status, record.Method, record.RecordedAt, record.Reverted, record.RevertReason));
     }
 
@@ -586,50 +594,60 @@ public class SessionService : ISessionService
 
     public async Task<ApiResponse<IEnumerable<AttendanceResponse>>> GetAttendanceBySessionAsync(Guid sessionId)
     {
-        var session = await _uow.Sessions.GetByIdAsync(sessionId);
-        if (session is null)
-            return ApiResponse<IEnumerable<AttendanceResponse>>.Fail("Session not found.");
+        // FIX: Pure SQL projections - NO entity materialization, NO ChangeTracker.
+        // GroupBy and deduplication happen in SQL, not in LINQ-to-Objects.
 
-        var enrollments = await _uow.Enrollments.GetByGroupAsync(session.GroupId);
-        var records = await _uow.Attendances.GetBySessionAsync(sessionId);
-        var recordMap = records.ToDictionary(r => r.StudentId);
+        // Query 1: Get ACTIVE/PENDING enrollments (deduplicated by StudentId) as pure projections
+        var enrollmentData = await _uow.Repository<Enrollment>().Query()
+            .AsNoTracking()
+            .Where(e => e.Group.Sessions.Any(s => s.Id == sessionId) &&
+                        (e.EnrollStatus.Name == "ACTIVE" || e.EnrollStatus.Name == "PENDING"))
+            .Select(e => new
+            {
+                StudentId = e.StudentId,
+                FirstName = e.Student.Person.FirstName,
+                LastName = e.Student.Person.LastName
+            })
+            .Distinct()  // SQL DISTINCT, done server-side
+            .ToListAsync();
 
+        // Query 2: Get attendance records as pure projections (no entities)
+        var attendanceData = await _uow.Repository<AttendanceRecord>().Query()
+            .AsNoTracking()
+            .Where(a => a.SessionId == sessionId)
+            .Select(a => new
+            {
+                a.Id,
+                a.SessionId,
+                a.StudentId,
+                a.Status,
+                a.Method,
+                a.RecordedAt,
+                a.Reverted,
+                a.RevertReason
+            })
+            .ToListAsync();
+
+        // Build result from pure projections (zero entity tracking)
+        var attendanceMap = attendanceData.ToDictionary(a => a.StudentId);
         var result = new List<AttendanceResponse>();
-        var activeEnrollments = enrollments
-            .Where(e => e.EnrollStatus.Name == "ACTIVE" || e.EnrollStatus.Name == "PENDING")
-            .GroupBy(e => e.StudentId)
-            .Select(g => g.First());
 
-        // Names of students without an attendance record, fetched in ONE query
-        // (previously one full Students.GetWithDetailsAsync graph load per student).
-        var absentStudentIds = activeEnrollments
-            .Where(e => !recordMap.ContainsKey(e.StudentId))
-            .Select(e => e.StudentId)
-            .Distinct()
-            .ToList();
-
-        var absentNames = absentStudentIds.Count == 0
-            ? new Dictionary<Guid, string>()
-            : await _uow.Repository<Student>().Query()
-                .Where(s => absentStudentIds.Contains(s.Id))
-                .Select(s => new { s.Id, s.Person.FirstName, s.Person.LastName })
-                .ToDictionaryAsync(x => x.Id, x => $"{x.FirstName} {x.LastName}");
-
-        foreach (var e in activeEnrollments)
+        foreach (var enrollment in enrollmentData)
         {
-            if (recordMap.TryGetValue(e.StudentId, out var rec))
+            var studentName = $"{enrollment.FirstName} {enrollment.LastName}";
+
+            if (attendanceMap.TryGetValue(enrollment.StudentId, out var attendance))
             {
                 result.Add(new AttendanceResponse(
-                    rec.Id, rec.SessionId, rec.StudentId,
-                    rec.Student?.Person is null ? "" : $"{rec.Student.Person.FirstName} {rec.Student.Person.LastName}",
-                    rec.Status, rec.Method, rec.RecordedAt, rec.Reverted, rec.RevertReason));
+                    attendance.Id, attendance.SessionId, attendance.StudentId,
+                    studentName, attendance.Status, attendance.Method,
+                    attendance.RecordedAt, attendance.Reverted, attendance.RevertReason));
             }
             else
             {
-                string name = absentNames.TryGetValue(e.StudentId, out var absentName) ? absentName : "";
                 result.Add(new AttendanceResponse(
-                    Guid.Empty, sessionId, e.StudentId,
-                    name, "ABSENT", "MANUAL", DateTime.UtcNow, false, null));
+                    Guid.Empty, sessionId, enrollment.StudentId,
+                    studentName, "ABSENT", "MANUAL", DateTime.UtcNow, false, null));
             }
         }
 
@@ -638,32 +656,46 @@ public class SessionService : ISessionService
 
     private async Task<SessionResponse> MapAsync(Session s)
     {
+        // FIX: Use safe navigation with fallback queries. AsNoTracking prevents 
+        // ChangeTracker loops when navigation properties are accessed.
+
         string instructorName = "";
         if (s.Instructor?.Person is not null)
-            instructorName = $"{s.Instructor.Person.FirstName} {s.Instructor.Person.LastName}";
-        else
         {
-            var inst = await _uow.Instructors.GetWithDetailsAsync(s.InstructorId);
-            instructorName = inst?.Person is null ? "" : $"{inst.Person.FirstName} {inst.Person.LastName}";
+            instructorName = $"{s.Instructor.Person.FirstName} {s.Instructor.Person.LastName}";
+        }
+        else if (s.InstructorId != Guid.Empty)
+        {
+            // Fallback: minimal query for name only (no full GetWithDetailsAsync)
+            var inst = await _uow.Repository<Instructor>().Query()
+                .AsNoTracking()
+                .Where(i => i.Id == s.InstructorId)
+                .Select(i => new { i.Person.FirstName, i.Person.LastName })
+                .FirstOrDefaultAsync();
+            instructorName = inst is null ? "" : $"{inst.FirstName} {inst.LastName}";
         }
 
-        // ? CHANGED: was s.PeriodLabel.Name (throws if nav prop not loaded)
+        // FIX: Fallback for PeriodLabel with AsNoTracking
         string periodLabelName = s.PeriodLabel?.Name
-            ?? (await _uow.Repository<PeriodLabel>().GetByIdAsync(s.PeriodLabelId))?.Name
+            ?? (await _uow.Repository<PeriodLabel>().Query()
+                .AsNoTracking()
+                .Where(pl => pl.Id == s.PeriodLabelId)
+                .Select(pl => pl.Name)
+                .FirstOrDefaultAsync())
             ?? "";
 
         return new SessionResponse(
-    s.Id, s.GroupId, s.Group?.Name ?? "",
-    s.InstructorId, instructorName,
-    s.HallId,
-    s.Hall?.Name ?? s.Group?.Hall?.Name,
-    s.ZoomAccountId,
-    s.ZoomAccount?.DisplayName ?? s.Group?.ZoomAccount?.DisplayName,
-    s.SessionNumber,
-    s.PeriodLabelId,        // ? ADD (second-to-last before periodLabelName)
-    periodLabelName,
-    s.ScheduledDate, s.ActualDate, s.Topic, s.Status, s.CancelledReason,
-    s.CreatedAt, s.ModifiedAt);
+            s.Id, s.GroupId, s.Group?.Name ?? "",
+            s.InstructorId, instructorName,
+            s.HallId,
+            s.Hall?.Name ?? s.Group?.Hall?.Name,
+            s.ZoomAccountId,
+            s.ZoomAccount?.DisplayName ?? s.Group?.ZoomAccount?.DisplayName,
+            s.SessionNumber,
+            s.PeriodLabelId,        
+            periodLabelName,
+            s.ScheduledDate, s.ActualDate, s.Topic, s.Status, s.CancelledReason,
+            s.CreatedAt, s.ModifiedAt);
     }
 
     // SessionService

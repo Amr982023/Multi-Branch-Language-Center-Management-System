@@ -100,7 +100,14 @@ public class AppDbContext : DbContext
     {
         if (!optionsBuilder.IsConfigured) return;
         optionsBuilder.ConfigureWarnings(warnings =>
-            warnings.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning));
+        {
+            warnings.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning);
+            // Suppress ChangeTracker diagnostic events (IDs 10805, 10806) to reduce log noise.
+            // These are informational only - no functional impact.
+            // Events: StateChanged (10805), EntityStateChanging (10806)
+            warnings.Ignore(10805);
+            warnings.Ignore(10806);
+        });
     }
 
     //protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)

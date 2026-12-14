@@ -11,8 +11,8 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
 
     public async Task<IEnumerable<CommissionLedger>> GetByInstructorAsync(Guid instructorId, DateTime? from = null, DateTime? to = null)
         => await _dbSet
-            .AsNoTracking()   // read-only: PaymentService only maps it to DTOs
-            .Include(c => c.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
+            .AsNoTracking()
+            .Include(c => c.Group)
             .Include(c => c.Payment)
             .Where(c => c.InstructorId == instructorId
                      && (from == null || c.CreatedAt >= from)
@@ -22,6 +22,7 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
 
     public async Task<IEnumerable<CommissionLedger>> GetByGroupAsync(Guid groupId)
         => await _dbSet
+            .AsNoTracking()
             .Include(c => c.Instructor).ThenInclude(i => i.Person)
             .Include(c => c.Payment)
             .Where(c => c.GroupId == groupId)
@@ -36,6 +37,7 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
 
     public async Task<IEnumerable<CommissionLedger>> GetBySessionAsync(Guid sessionId)
         => await _dbSet
+            .AsNoTracking()
             .Include(c => c.Instructor).ThenInclude(i => i.Person)
             .Where(c => c.SessionId == sessionId)
             .ToListAsync();
@@ -48,17 +50,18 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
                                     && (from == null || c.CreatedAt >= from)
                                     && (to == null || c.CreatedAt <= to));
 
-        // Count against the filtered query BEFORE Include/Skip/Take — cheaper,
+        // Count against the filtered query BEFORE Include/Skip/Take - cheaper,
         // and avoids the Group/Payment joins inflating the row count. Same
         // reasoning as SaleRepository.GetByBranchPagedAsync.
         var totalCount = await query.CountAsync();
 
         var items = await query
+            .AsSplitQuery()
             .Include(c => c.Instructor).ThenInclude(i => i.Person)
-            .Include(c => c.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
+            .Include(c => c.Group)
             .Include(c => c.Payment)
             .OrderByDescending(c => c.CreatedAt)
-            .ThenByDescending(c => c.Id)   // tiebreaker: stable paging for equal CreatedAt
+            .ThenByDescending(c => c.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

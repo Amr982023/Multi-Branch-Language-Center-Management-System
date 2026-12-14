@@ -11,12 +11,14 @@ public class AttendanceRepository : GenericRepository<AttendanceRecord>, IAttend
 
     public async Task<IEnumerable<AttendanceRecord>> GetBySessionAsync(Guid sessionId)
         => await _dbSet
+            .AsNoTracking()
             .Include(a => a.Student).ThenInclude(s => s.Person)
             .Where(a => a.SessionId == sessionId)
             .ToListAsync();
 
     public async Task<IEnumerable<AttendanceRecord>> GetByStudentAsync(Guid studentId)
         => await _dbSet
+            .AsNoTracking()
             .Include(a => a.Session).ThenInclude(s => s.Group)
             .Where(a => a.StudentId == studentId)
             .OrderByDescending(a => a.RecordedAt)
@@ -28,7 +30,6 @@ public class AttendanceRepository : GenericRepository<AttendanceRecord>, IAttend
 
     public async Task<int> GetAttendanceCountAsync(Guid studentId, Guid groupId)
         => await _dbSet
-            .Include(a => a.Session)
             .CountAsync(a => a.StudentId == studentId
                           && a.Session.GroupId == groupId
                           && a.Status == "PRESENT"

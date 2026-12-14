@@ -15,6 +15,7 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
 
     public async Task<IEnumerable<Payment>> GetByEnrollmentAsync(Guid enrollmentId)
         => await _dbSet
+            .AsNoTracking()
             .Include(p => p.PaymentMethod)
             .Include(p => p.RecordedByUser).ThenInclude(u => u.Person)
             .Where(p => p.EnrollmentId == enrollmentId)
@@ -23,6 +24,8 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
 
     public async Task<IEnumerable<Payment>> GetByGroupAsync(Guid groupId)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(p => p.Enrollment).ThenInclude(e => e.Student).ThenInclude(s => s.Person)
             .Include(p => p.PaymentMethod)
             .Where(p => p.Enrollment.GroupId == groupId)
@@ -31,6 +34,8 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
 
     public async Task<IEnumerable<Payment>> GetByPeriodAsync(DateTime from, DateTime to)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(p => p.Enrollment).ThenInclude(e => e.Student).ThenInclude(s => s.Person)
             .Include(p => p.Enrollment).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(p => p.Enrollment).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -74,15 +79,16 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
         var totalCount = await query.CountAsync();
 
         var items = await query
-            .OrderByDescending(p => p.PaymentDate)
-            .ThenByDescending(p => p.Id)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
+            .AsSplitQuery()
             .Include(p => p.Enrollment).ThenInclude(e => e.Student).ThenInclude(s => s.Person)
             .Include(p => p.Enrollment).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(p => p.Enrollment).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
             .Include(p => p.PaymentMethod)
             .Include(p => p.PeriodLabel)
+            .OrderByDescending(p => p.PaymentDate)
+            .ThenByDescending(p => p.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToListAsync();
 
         return new PagedResults<Payment>

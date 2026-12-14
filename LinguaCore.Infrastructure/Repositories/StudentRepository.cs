@@ -15,6 +15,8 @@ public class StudentRepository : GenericRepository<Student>, IStudentRepository
 
     public async Task<Student?> GetByQrCodeAsync(string qrCode)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(s => s.Person)
             .Include(s => s.Branch)
             .Include(s => s.Goal)
@@ -60,6 +62,8 @@ public class StudentRepository : GenericRepository<Student>, IStudentRepository
         // Id is a tiebreaker: (FirstName, LastName) is not unique, so without it
         // students with the same name could repeat/vanish across pages.
         var items = await filtered
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(s => s.Person)
             .Include(s => s.Goal)
             .Include(s => s.NestedGoal)
@@ -122,6 +126,8 @@ public class StudentRepository : GenericRepository<Student>, IStudentRepository
 
     public async Task<IEnumerable<Student>> GetByBranchAsync(Guid branchId)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(s => s.Person)
             .Include(s => s.Goal)
             .Include(s => s.NestedGoal)
@@ -142,6 +148,8 @@ public class StudentRepository : GenericRepository<Student>, IStudentRepository
   
     public async Task<Student?> GetWithDetailsAsync(Guid id)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(s => s.Person)
             .Include(s => s.Branch)
             .Include(s => s.Goal)
@@ -172,6 +180,8 @@ public class StudentRepository : GenericRepository<Student>, IStudentRepository
     
     public async Task<IEnumerable<Student>> GetByLanguageAsync(Guid branchId, Guid languageId)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(s => s.Person)
             .Include(s => s.Goal)
             .Include(s => s.NestedGoal)

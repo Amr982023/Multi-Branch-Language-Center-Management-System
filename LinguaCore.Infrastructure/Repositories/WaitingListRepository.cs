@@ -11,6 +11,7 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
 
     public async Task<IEnumerable<WaitingList>> GetByBranchAsync(Guid branchId)
     => await _dbSet
+        .AsNoTracking()
         .Include(w => w.Language)
         .Include(w => w.Level)
         .Include(w => w.AssignedToUser).ThenInclude(u => u!.Person)
@@ -28,7 +29,7 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
     {
         // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
         var query = ApplyFilters(
-            _dbSet.Where(w => w.BranchId == branchId),
+            _dbSet.AsNoTracking().Where(w => w.BranchId == branchId),
             status, languageId, hasReservationFee);
 
         var total = await query.CountAsync();
@@ -37,7 +38,7 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
             .Include(w => w.Level)
             .Include(w => w.AssignedToUser).ThenInclude(u => u!.Person)
             .OrderBy(w => w.RegisteredAt)
-            .ThenBy(w => w.Id)   // tiebreaker: stable paging for equal RegisteredAt
+            .ThenBy(w => w.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
@@ -47,6 +48,7 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
 
     public async Task<IEnumerable<WaitingList>> GetByLanguageAndLevelAsync(Guid languageId, Guid levelId)
         => await _dbSet
+            .AsNoTracking()
             .Include(w => w.Language)
             .Include(w => w.Level)
             .Where(w => w.LanguageId == languageId && w.LevelId == levelId && w.Status == "WAITING")
@@ -64,7 +66,7 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
 
         // Filter first (no Includes) so COUNT(*) runs against the bare filtered set.
         var query = ApplyFilters(
-            _dbSet.Where(w => w.RegisteredAt <= thresholdDate),
+            _dbSet.AsNoTracking().Where(w => w.RegisteredAt <= thresholdDate),
             status, languageId, hasReservationFee);
 
         var total = await query.CountAsync();
@@ -74,7 +76,7 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
             .Include(w => w.Level)
             .Include(w => w.AssignedToUser).ThenInclude(u => u!.Person)
             .OrderBy(w => w.RegisteredAt)
-            .ThenBy(w => w.Id)   // tiebreaker: stable paging for equal RegisteredAt
+            .ThenBy(w => w.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

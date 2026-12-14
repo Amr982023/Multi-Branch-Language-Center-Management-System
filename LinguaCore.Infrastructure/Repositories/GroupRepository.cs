@@ -16,6 +16,8 @@ public class GroupRepository : GenericRepository<Group>, IGroupRepository
     public async Task<IEnumerable<Group>> GetByBranchAsync(Guid branchId)
     {
         return await _context.Groups
+            .AsNoTracking()
+            .AsSplitQuery()
             .Where(g => g.BranchId == branchId)
             .Include(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -63,6 +65,8 @@ public class GroupRepository : GenericRepository<Group>, IGroupRepository
         // AsSplitQuery loads groups once and enrollments in a second, narrow query.
         // Id is a tiebreaker so Skip/Take is deterministic across the split queries.
         var items = await filtered
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
             .Include(g => g.Instructor).ThenInclude(i => i.Person)
@@ -74,7 +78,6 @@ public class GroupRepository : GenericRepository<Group>, IGroupRepository
             .Include(g => g.GroupStatus)
             .Include(g => g.Branch)
             .Include(g => g.Enrollments)
-            .AsSplitQuery()
             .OrderBy(g => g.Name)
             .ThenBy(g => g.Id)
             .Skip((page - 1) * pageSize)

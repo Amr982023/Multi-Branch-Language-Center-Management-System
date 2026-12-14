@@ -12,6 +12,7 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
 
     public async Task<IEnumerable<Exam>> GetByGroupAsync(Guid groupId)
         => await _dbSet
+            .AsNoTracking()
             .Include(e => e.ExamResults)
             .Where(e => e.GroupId == groupId)
             .OrderBy(e => e.ExamDate)
@@ -19,6 +20,7 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
 
     public async Task<IEnumerable<ExamResult>> GetResultsByExamAsync(Guid examId)
         => await _context.ExamResults
+            .AsNoTracking()
             .Include(r => r.Student).ThenInclude(s => s.Person)
             .Where(r => r.ExamId == examId)
             .OrderByDescending(r => r.MarksObtained)
@@ -26,6 +28,8 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
 
     public async Task<IEnumerable<ExamResult>> GetResultsByStudentAsync(Guid studentId)
         => await _context.ExamResults
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(r => r.Exam).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(r => r.Exam).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
             .Where(r => r.StudentId == studentId)
@@ -34,6 +38,8 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
 
     public async Task<IEnumerable<ExamResult>> GetRankingByGroupAsync(Guid groupId, string? periodLabel = null)
         => await _context.ExamResults
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(r => r.Student).ThenInclude(s => s.Person)
             .Include(r => r.Exam)
             .Where(r => r.Exam.GroupId == groupId)
@@ -42,6 +48,7 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
 
     public async Task<IEnumerable<ExamResult>> GetRankingByExamAsync(Guid examId)
     => await _context.ExamResults
+        .AsNoTracking()
         .Include(r => r.Student).ThenInclude(s => s.Person)
         .Where(r => r.ExamId == examId)
         .OrderByDescending(r => r.MarksObtained)
@@ -59,8 +66,7 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
         string? resultFilter = null)
     {
         var query = _dbSet
-            .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
-            .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
+            .AsNoTracking()
             .Where(e => e.Group.BranchId == branchId);
 
         if (groupId.HasValue) query = query.Where(e => e.GroupId == groupId.Value);
@@ -71,12 +77,15 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
         if (resultFilter == "failed") query = query.Where(e => e.ExamResults.Any(r => !r.Passed));
 
         var total = await query.CountAsync();
+
         var items = await query
-            .OrderByDescending(e => e.CreatedAt) // newest-created-first
-            .ThenByDescending(e => e.Id)         // tiebreaker: stable paging
+            .AsSplitQuery()
+            .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
+            .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
+            .OrderByDescending(e => e.CreatedAt)
+            .ThenByDescending(e => e.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .AsSplitQuery()
             .ToListAsync();
 
         return (items, total);
@@ -89,7 +98,10 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
         Guid? languageId = null,
         Guid? levelId = null)
     {
-        var query = _dbSet.Include(e => e.Group).Where(e => e.Group.BranchId == branchId);
+        var query = _dbSet
+            .AsNoTracking()
+            .Include(e => e.Group)
+            .Where(e => e.Group.BranchId == branchId);
 
         if (groupId.HasValue) query = query.Where(e => e.GroupId == groupId.Value);
         if (languageId.HasValue) query = query.Where(e => e.Group.LanguageLevel.LanguageId == languageId.Value);
@@ -97,7 +109,7 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
 
         return await query
             .OrderByDescending(e => e.CreatedAt)
-            .Take(300) // dropdown source, capped
+            .Take(300)
             .ToListAsync();
     }
 
@@ -110,7 +122,9 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
      Guid? languageId = null,
      Guid? levelId = null)
     {
-        var query = _context.ExamResults.Where(r => r.Exam.Group.BranchId == branchId);
+        var query = _context.ExamResults
+            .AsNoTracking()
+            .Where(r => r.Exam.Group.BranchId == branchId);
 
         if (examId.HasValue)
         {

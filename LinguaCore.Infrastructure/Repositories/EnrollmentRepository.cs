@@ -12,10 +12,11 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
 
 
     public async Task<IEnumerable<Enrollment>> FindAsync(Expression<Func<Enrollment, bool>> predicate)
-        => await _dbSet.Where(predicate).Include(E => E.Student).ThenInclude(S => S.Person).ToListAsync();
+        => await _dbSet.AsNoTracking().Where(predicate).Include(E => E.Student).ThenInclude(S => S.Person).Include(e => e.EnrollStatus).ToListAsync();
 
     public async Task<IEnumerable<Enrollment>> GetByGroupIdsAsync(IEnumerable<Guid> groupIds, IEnumerable<string> statuses)
     => await _dbSet
+        .AsNoTracking()
         .Include(e => e.Student).ThenInclude(s => s.Person)
         .Include(e => e.EnrollStatus)
         .Where(e => groupIds.Contains(e.GroupId) && statuses.Contains(e.EnrollStatus.Name))
@@ -23,6 +24,8 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
 
     public async Task<IEnumerable<Enrollment>> GetByStudentAsync(Guid studentId)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
             .Include(e => e.EnrollStatus)
@@ -31,6 +34,7 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
 
     public async Task<IEnumerable<Enrollment>> GetByGroupAsync(Guid groupId)
         => await _dbSet
+            .AsNoTracking()
             .Include(e => e.Student).ThenInclude(s => s.Person)
             .Include(e => e.EnrollStatus)
             .Where(e => e.GroupId == groupId)
@@ -38,6 +42,8 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
 
     public async Task<Enrollment?> GetWithDetailsAsync(Guid id)
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(e => e.Student).ThenInclude(s => s.Person)
             .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
@@ -47,6 +53,8 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
 
     public async Task<IEnumerable<Enrollment>> GetOverdueAsync()
         => await _dbSet
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(e => e.Student).ThenInclude(s => s.Person)
             .Include(e => e.Group)
             .Include(e => e.EnrollStatus)

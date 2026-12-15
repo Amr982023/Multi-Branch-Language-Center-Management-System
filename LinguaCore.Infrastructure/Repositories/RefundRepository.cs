@@ -67,24 +67,8 @@ namespace LinguaCore.Infrastructure.Repositories
             Guid? groupId,
             Guid? periodLabelId)
         {
-            var query = BranchWindow(branchId, from, to);
-
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                var term = $"%{search.Trim()}%";
-                query = query.Where(r =>
-                    EF.Functions.ILike(r.Student.Person.FirstName, term) ||
-                    EF.Functions.ILike(r.Student.Person.LastName, term) ||
-                    EF.Functions.ILike(r.Payment.Enrollment.Group.Name, term));
-            }
-            if (languageId.HasValue)
-                query = query.Where(r => r.Payment.Enrollment.Group.LanguageLevel.LanguageId == languageId.Value);
-            if (levelId.HasValue)
-                query = query.Where(r => r.Payment.Enrollment.Group.LanguageLevel.LevelId == levelId.Value);
-            if (groupId.HasValue)
-                query = query.Where(r => r.Payment.Enrollment.GroupId == groupId.Value);
-            if (periodLabelId.HasValue)
-                query = query.Where(r => r.Payment.PeriodLabelId == periodLabelId.Value);
+            var query = ApplyFilters(BranchWindow(branchId, from, to),
+                search, languageId, levelId, groupId, periodLabelId);
 
             var totalCount = await query.CountAsync();
 
@@ -117,10 +101,43 @@ namespace LinguaCore.Infrastructure.Repositories
             };
         }
 
-        public async Task<(int Count, decimal TotalRefunded)> GetPeriodTotalsAsync(
-            Guid branchId, DateTime? from, DateTime? to)
+        // Every filter the paged list supports, in one place, so the list and the
+        // totals can never drift apart.
+        private static IQueryable<RefundRecord> ApplyFilters(
+            IQueryable<RefundRecord> query,
+            string? search,
+            Guid? languageId,
+            Guid? levelId,
+            Guid? groupId,
+            Guid? periodLabelId)
         {
-            var query = BranchWindow(branchId, from, to);
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = $"%{search.Trim()}%";
+                query = query.Where(r =>
+                    EF.Functions.ILike(r.Student.Person.FirstName, term) ||
+                    EF.Functions.ILike(r.Student.Person.LastName, term) ||
+                    EF.Functions.ILike(r.Payment.Enrollment.Group.Name, term));
+            }
+            if (languageId.HasValue)
+                query = query.Where(r => r.Payment.Enrollment.Group.LanguageLevel.LanguageId == languageId.Value);
+            if (levelId.HasValue)
+                query = query.Where(r => r.Payment.Enrollment.Group.LanguageLevel.LevelId == levelId.Value);
+            if (groupId.HasValue)
+                query = query.Where(r => r.Payment.Enrollment.GroupId == groupId.Value);
+            if (periodLabelId.HasValue)
+                query = query.Where(r => r.Payment.PeriodLabelId == periodLabelId.Value);
+
+            return query;
+        }
+
+        public async Task<(int Count, decimal TotalRefunded)> GetPeriodTotalsAsync(
+            Guid branchId, DateTime? from, DateTime? to,
+            Guid? languageId = null, Guid? levelId = null,
+            Guid? groupId = null, Guid? periodLabelId = null)
+        {
+            var query = ApplyFilters(BranchWindow(branchId, from, to),
+                null, languageId, levelId, groupId, periodLabelId);
             var count = await query.CountAsync();
             var total = await query.SumAsync(r => r.ActualRefundAmount);
             return (count, total);

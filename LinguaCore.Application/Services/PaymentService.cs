@@ -328,13 +328,19 @@ public class PaymentService : IPaymentService
         => (page < 1 ? 1 : page, pageSize < 1 ? 20 : Math.Min(pageSize, MaxPageSize));
 
     public async Task<ApiResponse<PaymentPeriodSummaryResponse>> GetPeriodSummaryAsync(
-        Guid branchId, DateTime from, DateTime to)
+        Guid branchId, DateTime from, DateTime to,
+        Guid? languageId = null, Guid? levelId = null,
+        Guid? groupId = null, Guid? periodLabelId = null)
     {
         from = AsUtc(from);
         to = AsUtc(to);
 
-        var payments = await _uow.Payments.GetPeriodTotalsAsync(branchId, from, to);
-        var refunds = await _uow.Refunds.GetPeriodTotalsAsync(branchId, from, to);
+        // Filters are passed through, so the stat cards and tab counts describe the
+        // same rows the list is showing (they used to be month-wide).
+        var payments = await _uow.Payments.GetPeriodTotalsAsync(
+            branchId, from, to, languageId, levelId, groupId, periodLabelId);
+        var refunds = await _uow.Refunds.GetPeriodTotalsAsync(
+            branchId, from, to, languageId, levelId, groupId, periodLabelId);
 
         return ApiResponse<PaymentPeriodSummaryResponse>.Ok(new PaymentPeriodSummaryResponse(
             payments.TotalCount,
@@ -354,18 +360,8 @@ public class PaymentService : IPaymentService
         var all = await GetDebtsByBranchAsync(req.BranchId, req.From, req.To);
         var debts = (all.Data ?? Enumerable.Empty<PaymentDebtResponse>()).ToList();
 
-        // Summary is over the FULL set (before any filter) so the stat cards and
-        // tab counts keep meaning "everything in the selected month".
-        var outstandingRows = debts.Where(d => !d.IsOverdue).ToList();
-        var overdueRows = debts.Where(d => d.IsOverdue).ToList();
-        var summary = new DebtSummaryResponse(
-            outstandingRows.Count, outstandingRows.Sum(d => d.Balance),
-            overdueRows.Count, overdueRows.Sum(d => d.Balance));
-
         IEnumerable<PaymentDebtResponse> query = debts;
 
-        if (req.OverdueOnly.HasValue)
-            query = query.Where(d => d.IsOverdue == req.OverdueOnly.Value);
         if (req.GroupId.HasValue)
             query = query.Where(d => d.GroupId == req.GroupId.Value);
         if (req.PeriodLabelId.HasValue)
@@ -395,6 +391,19 @@ public class PaymentService : IPaymentService
                 d.StudentName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
                 d.GroupName.Contains(term, StringComparison.OrdinalIgnoreCase));
         }
+
+        // Cards and tab counts follow the filters (language / level / group / period /
+        // search) and are computed BEFORE the tab's own Outstanding/Overdue split, so
+        // each tab still reports its own count under the current filters.
+        var scoped = query.ToList();
+        var outstandingRows = scoped.Where(d => !d.IsOverdue).ToList();
+        var overdueRows = scoped.Where(d => d.IsOverdue).ToList();
+        var summary = new DebtSummaryResponse(
+            outstandingRows.Count, outstandingRows.Sum(d => d.Balance),
+            overdueRows.Count, overdueRows.Sum(d => d.Balance));
+
+        if (req.OverdueOnly.HasValue)
+            query = query.Where(d => d.IsOverdue == req.OverdueOnly.Value);
 
         // The unpaged calculation has no defined order, so paging needs one:
         // longest-waiting first, with Id tie-breakers so pages never repeat/skip rows.

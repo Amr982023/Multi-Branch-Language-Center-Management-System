@@ -67,9 +67,14 @@ public class PaymentsController : ControllerBase
     public async Task<IActionResult> GetPeriodSummary(
         [FromQuery] Guid branchId,
         [FromQuery] DateTime from,
-        [FromQuery] DateTime to)
+        [FromQuery] DateTime to,
+        [FromQuery] Guid? languageId = null,
+        [FromQuery] Guid? levelId = null,
+        [FromQuery] Guid? groupId = null,
+        [FromQuery] Guid? periodLabelId = null)
     {
-        var result = await _service.GetPeriodSummaryAsync(branchId, from, to);
+        var result = await _service.GetPeriodSummaryAsync(
+            branchId, from, to, languageId, levelId, groupId, periodLabelId);
         return result.Success ? Ok(result) : BadRequest(result);
     }
 

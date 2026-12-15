@@ -16,7 +16,10 @@ public interface IPaymentService
     Task<ApiResponse<PagedResults<PaymentResponse>>> GetByPeriodPagedAsync(PaymentFilterRequest req);
 
     // New: Payments page - month totals, paged debts, paged refunds
-    Task<ApiResponse<PaymentPeriodSummaryResponse>> GetPeriodSummaryAsync(Guid branchId, DateTime from, DateTime to);
+    Task<ApiResponse<PaymentPeriodSummaryResponse>> GetPeriodSummaryAsync(
+        Guid branchId, DateTime from, DateTime to,
+        Guid? languageId = null, Guid? levelId = null,
+        Guid? groupId = null, Guid? periodLabelId = null);
     Task<ApiResponse<PagedDebtResults>> GetDebtsPagedAsync(PaymentDebtFilterRequest req);
     Task<ApiResponse<PagedResults<RefundListResponse>>> GetRefundsPagedAsync(RefundFilterRequest req);
 

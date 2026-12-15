@@ -140,9 +140,11 @@ export const paymentsApi = {
   getByPeriodPaged: (filter) =>
     api.get("/payments/period/paged", { params: filter }),
 
-  // New: month totals for the stat cards / tab counts (aggregates only)
-  getPeriodSummary: (branchId, from, to) =>
-    api.get("/payments/period/summary", { params: { branchId, from, to } }),
+  // New: month totals for the stat cards / tab counts (aggregates only).
+  // filter = { languageId, levelId, groupId, periodLabelId } — same filters as the
+  // list, so the cards and the list always describe the same rows.
+  getPeriodSummary: (branchId, from, to, filter = {}) =>
+    api.get("/payments/period/summary", { params: { branchId, from, to, ...filter } }),
 
   getClosings: (instructorId) =>
     api.get(`/payments/closing/instructor/${instructorId}`),
@@ -247,7 +249,12 @@ export const lookupsApi = {
     api.put("/lookups/payment-methods", { id, ...data }),
   deletePaymentMethod: (id) => api.delete(`/lookups/payment-methods/${id}`),
   getPeriodLabels: () => api.get("/lookups/period-labels"),
-  // Period labels are fixed (seeded by the system) - read-only from the UI.
+  // Labels stay editable: the 12 system labels are seeded and listed first, and a
+  // group that runs past its twelfth period still needs a label of its own.
+  createPeriodLabel: (data) => api.post("/lookups/period-labels", data),
+  updatePeriodLabel: (id, data) =>
+    api.put("/lookups/period-labels", { id, ...data }),
+  deletePeriodLabel: (id) => api.delete(`/lookups/period-labels/${id}`),
   getBranches: () => api.get("/lookups/branches"),
   createBranch: (data) => api.post("/lookups/branches", data),
   updateBranch: (id, data) => api.put("/lookups/branches", { id, ...data }),

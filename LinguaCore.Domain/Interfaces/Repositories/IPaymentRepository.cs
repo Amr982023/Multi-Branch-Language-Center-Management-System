@@ -31,8 +31,12 @@ public interface IPaymentRepository : IGenericRepository<Payment>
 
     // New: cheap aggregate totals for the Payments page stat cards / tab counts.
     // Returns (all payments in window, fully-collected count, fully-collected paid sum).
+    // The optional filters are the same ones the paged list takes, so the cards and
+    // the list always describe the same rows.
     Task<(int TotalCount, int CollectedCount, decimal CollectedTotal)> GetPeriodTotalsAsync(
-        Guid branchId, DateTime from, DateTime to);
+        Guid branchId, DateTime from, DateTime to,
+        Guid? languageId = null, Guid? levelId = null,
+        Guid? groupId = null, Guid? periodLabelId = null);
 
     // ?? New: batch query for multiple date ranges (dashboard optimization) ??
     Task<Dictionary<string, List<Payment>>> GetPaymentsByMultipleRangeAsync(

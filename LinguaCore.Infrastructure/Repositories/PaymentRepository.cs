@@ -104,7 +104,9 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
     // Aggregates only - nothing is materialised. Same branch + date predicate as the
     // paged query, so the numbers always agree with the list.
     public async Task<(int TotalCount, int CollectedCount, decimal CollectedTotal)> GetPeriodTotalsAsync(
-        Guid branchId, DateTime from, DateTime to)
+        Guid branchId, DateTime from, DateTime to,
+        Guid? languageId = null, Guid? levelId = null,
+        Guid? groupId = null, Guid? periodLabelId = null)
     {
         var fromUtc = from.ToUniversalTime();
         var toUtc = to.ToUniversalTime();
@@ -113,6 +115,10 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
             p.Enrollment.Group.BranchId == branchId &&
             p.PaymentDate >= fromUtc &&
             p.PaymentDate <= toUtc);
+
+        // Same filters the paged list applies, so the stat cards and tab counts
+        // shrink together with the list instead of staying month-wide.
+        all = ApplyFilters(all, null, languageId, levelId, null, groupId, periodLabelId, null);
 
         var collected = all.Where(p => p.AmountPaid >= p.AmountDue);
 

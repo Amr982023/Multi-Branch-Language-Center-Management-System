@@ -86,6 +86,17 @@ const PAGE_SIZE = 10;
 const filterInputCls =
   "px-2 py-1.5 text-xs rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200";
 
+// <input type="date"> wants "YYYY-MM-DD" in local time.
+const pad2 = (n) => String(n).padStart(2, "0");
+const todayInput = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+const monthStartInput = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-01`;
+};
+
 // Date inputs fire onChange for every valid intermediate value while the user types
 // a year ("0002" -> "0020" -> "0202" -> "2026"), and each one would launch a heavy
 // dashboard request. Debounce ONLY from/to; instructor and page changes stay instant.
@@ -1788,14 +1799,16 @@ export default function Dashboard() {
   const { branchId } = useAuthStore();
   const [tab, setTab] = useState("overview");
   // Shared filters for Students / Payments / Instructors / Exams: optional From/To
-  // date range (empty = all time), optional instructor, and the current page of
-  // the ranked lists. Any filter change goes back to page 1.
-  const [filters, setFilters] = useState({
-    from: "",
-    to: "",
+  // date range, optional instructor, and the current page of the ranked lists. Any
+  // filter change goes back to page 1. The range starts on the current month
+  // (first day -> today), which is the period the workflow guide describes;
+  // clearing the dates is what switches a pane to all time.
+  const [filters, setFilters] = useState(() => ({
+    from: monthStartInput(),
+    to: todayInput(),
     instructorId: "",
     page: 1,
-  });
+  }));
   const updateFilters = (patch) =>
     setFilters((f) => ({ ...f, ...patch, page: patch.page ?? 1 }));
 

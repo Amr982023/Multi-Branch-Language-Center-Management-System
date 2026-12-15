@@ -26,7 +26,11 @@ namespace LinguaCore.Domain.Interfaces.Repositories
             Guid? periodLabelId);
 
         // (refund count, sum of ActualRefundAmount) for the branch + window.
+        // Takes the same optional filters as the paged list so the Payments page
+        // stat cards describe exactly the rows the list is showing.
         Task<(int Count, decimal TotalRefunded)> GetPeriodTotalsAsync(
-            Guid branchId, DateTime? from, DateTime? to);
+            Guid branchId, DateTime? from, DateTime? to,
+            Guid? languageId = null, Guid? levelId = null,
+            Guid? groupId = null, Guid? periodLabelId = null);
     }
 }

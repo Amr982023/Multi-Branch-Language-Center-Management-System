@@ -12,7 +12,6 @@ import {
   Video,
   Shield,
   Tag,
-  Lock,
   Wrench,
   Plus,
   Edit,
@@ -847,13 +846,16 @@ export default function Settings() {
   );
 
   // ── Period Labels ──────────────────────────────────────────────────────────
-  // Fixed by the system (First Month … Twelfth Month, seeded by the backend).
-  // Read-only here: no add / edit / delete.
-  const { data: periodLabels = [] } = useQuery({
-    queryKey: ["periodLabels"],
-    queryFn: lookupsApi.getPeriodLabels,
-    select: (r) => r.data?.data || [],
-  });
+  // The 12 system labels (First Month … Twelfth Month) are seeded by the backend and
+  // listed first; any older hand-made label follows them. Labels stay editable: a
+  // monthly group that runs past its twelfth period needs a label of its own.
+  const periodLabels = useSimpleCrud(
+    ["periodLabels"],
+    lookupsApi.getPeriodLabels,
+    lookupsApi.createPeriodLabel,
+    lookupsApi.updatePeriodLabel,
+    lookupsApi.deletePeriodLabel,
+  );
 
   // ── App Settings ───────────────────────────────────────────────────────────
   const { data: appSettings = [] } = useQuery({
@@ -1292,24 +1294,29 @@ export default function Settings() {
           onClick={() => toggle("periodLabels")}
         >
           <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-            Used on sessions and payments to categorize them by period. These 12
-            labels (First Month to Twelfth Month) are fixed by the system and
-            cannot be added, edited or deleted.
+            Used on sessions and payments to categorize them by period. The 12
+            system labels (First Month to Twelfth Month) are listed first; add a
+            label when a group needs a period beyond them (e.g. June 27).
           </p>
-          {periodLabels.map((pl) => (
-            <div
+          {periodLabels.data.map((pl) => (
+            <InlineRow
               key={pl.id}
-              className="flex items-center gap-2 py-2 px-1 border-b border-gray-100 dark:border-gray-700 last:border-0 text-sm text-gray-800 dark:text-gray-200"
-            >
-              <Lock size={13} className="text-gray-400 flex-shrink-0" />
-              <span>{pl.name}</span>
-            </div>
+              item={pl}
+              fields={[{ key: "name", label: "Label name" }]}
+              onSave={(id, data) => periodLabels.update.mutate({ id, data })}
+              onDelete={(id) => periodLabels.remove.mutate(id)}
+            />
           ))}
-          {periodLabels.length === 0 && (
+          {periodLabels.data.length === 0 && (
             <p className="text-sm text-gray-400 dark:text-gray-500 text-center py-4">
               No period labels found
             </p>
           )}
+          <AddRow
+            fields={[{ key: "name", label: "e.g. June 27, Term 2, Level A1" }]}
+            onAdd={(form) => periodLabels.create.mutate(form)}
+            buttonLabel="Add Label"
+          />
         </Section>
 
         {/* ── System Settings ── */}

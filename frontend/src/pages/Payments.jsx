@@ -825,12 +825,13 @@ export default function Payments() {
 
   // ── Queries ───────────────────────────────────────────────────────────────
   // Only the ACTIVE tab's list is fetched, one page at a time. Stat cards and
-  // tab counts come from cheap aggregate endpoints so they stay month-wide and
-  // correct no matter which page / filter is showing. Nothing refetches on
-  // focus / reconnect / remount — only on key change or invalidate().
+  // tab counts come from cheap aggregate endpoints that take the same filters as
+  // the list, so they shrink with it and stay correct on any page. Nothing
+  // refetches on focus / reconnect / remount — only on key change or invalidate().
   const { data: summaryRes } = useQuery({
-    queryKey: ["payments-summary", branchId, FROM_ISO, TO_ISO],
-    queryFn: () => paymentsApi.getPeriodSummary(branchId, FROM_ISO, TO_ISO),
+    queryKey: ["payments-summary", branchId, FROM_ISO, TO_ISO, commonFilters],
+    queryFn: () =>
+      paymentsApi.getPeriodSummary(branchId, FROM_ISO, TO_ISO, commonFilters),
     enabled: !!branchId,
     ...QUERY_DEFAULTS,
   });
@@ -880,13 +881,14 @@ export default function Payments() {
   // with the list response (no second calculation); elsewhere a 1-row request
   // is used purely for its summary.
   const { data: debtSummaryRes } = useQuery({
-    queryKey: ["payment-debts", "summary", branchId, FROM_ISO, TO_ISO],
+    queryKey: ["payment-debts", "summary", branchId, FROM_ISO, TO_ISO, commonFilters],
     queryFn: () =>
       paymentsApi.getDebtsPaged(branchId, {
         from: FROM_ISO,
         to: TO_ISO,
         page: 1,
         pageSize: 1,
+        ...commonFilters,
       }),
     enabled: !!branchId && !isDebtTab,
     ...QUERY_DEFAULTS,
@@ -972,7 +974,7 @@ export default function Payments() {
     if (activePage && page > totalPages) setPage(totalPages);
   }, [activePage, page, totalPages]);
 
-  // ── Stats (month-wide, independent of page / filters) ────────────────────
+  // ── Stats (month-wide, following the filters, independent of the page) ───
   const summary = summaryRes?.data?.data;
   const debtSummary = debtPage?.summary ?? debtSummaryRes?.data?.data?.summary;
 

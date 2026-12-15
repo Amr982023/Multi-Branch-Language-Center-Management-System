@@ -516,20 +516,37 @@ public class LookupService : ILookupService
                   .Select(pl => new LookupResponse(pl.Id, pl.Name)));
     }
 
-    private const string PeriodLabelsFixedMessage =
-        "Period labels are fixed by the system (First Month to Twelfth Month) and cannot be added, edited or deleted.";
+    // Labels stay editable on purpose. The 12 system labels (PeriodLabel.Defaults)
+    // are seeded and are always listed first, but a group that runs past its twelfth
+    // period needs a label of its own, so create / update / delete stay available.
+    public async Task<ApiResponse<LookupResponse>> CreatePeriodLabelAsync(CreatePeriodLabelRequest req)
+    {
+        var pl = new PeriodLabel { BranchId = req.BranchId, Name = req.Name, Description = req.Description };
+        await _uow.Repository<PeriodLabel>().AddAsync(pl);
+        await _uow.SaveChangesAsync();
+        return ApiResponse<LookupResponse>.Ok(new LookupResponse(pl.Id, pl.Name));
+    }
 
-    // Period labels are now a fixed, system-seeded set (see PeriodLabel.Defaults and
-    // DatabaseSeeder), so create / update / delete are rejected server-side too -
-    // hiding the buttons in the UI alone would not stop a direct API call.
-    public Task<ApiResponse<LookupResponse>> CreatePeriodLabelAsync(CreatePeriodLabelRequest req)
-        => Task.FromResult(ApiResponse<LookupResponse>.Fail(PeriodLabelsFixedMessage));
+    public async Task<ApiResponse<LookupResponse>> UpdatePeriodLabelAsync(UpdatePeriodLabelRequest req)
+    {
+        var pl = (await _uow.Repository<PeriodLabel>().FindAsync(x => x.Id == req.Id)).FirstOrDefault();
+        if (pl is null) return ApiResponse<LookupResponse>.Fail("Period label not found.");
 
-    public Task<ApiResponse<LookupResponse>> UpdatePeriodLabelAsync(UpdatePeriodLabelRequest req)
-        => Task.FromResult(ApiResponse<LookupResponse>.Fail(PeriodLabelsFixedMessage));
+        pl.Name = req.Name;
+        pl.Description = req.Description;
+        await _uow.SaveChangesAsync();
+        return ApiResponse<LookupResponse>.Ok(new LookupResponse(pl.Id, pl.Name));
+    }
 
-    public Task<ApiResponse<bool>> DeletePeriodLabelAsync(Guid id)
-        => Task.FromResult(ApiResponse<bool>.Fail(PeriodLabelsFixedMessage));
+    public async Task<ApiResponse<bool>> DeletePeriodLabelAsync(Guid id)
+    {
+        var pl = (await _uow.Repository<PeriodLabel>().FindAsync(x => x.Id == id)).FirstOrDefault();
+        if (pl is null) return ApiResponse<bool>.Fail("Period label not found.");
+
+        await _uow.Repository<PeriodLabel>().DeleteAsync(pl);
+        await _uow.SaveChangesAsync();
+        return ApiResponse<bool>.Ok(true);
+    }
 
     // ?? APP SETTINGS ??????????????????????????????????????????????????????????
 

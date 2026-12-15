@@ -21,6 +21,11 @@ namespace LinguaCore.Application.DTOs.Request.Filters
     string? Status = null // "paid" | "unpaid" | null
 );
 
+    /// <summary>
+    /// Filter + paging for the paged debts endpoint.
+    /// OverdueOnly: true = overdue rows only, false = outstanding (not yet overdue) rows only,
+    /// null = both.
+    /// </summary>
     public record PaymentDebtFilterRequest(
         Guid BranchId,
         DateTime? From = null,
@@ -30,7 +35,9 @@ namespace LinguaCore.Application.DTOs.Request.Filters
         string? Search = null,
         Guid? LanguageId = null,
         Guid? LevelId = null,
-        bool? OverdueOnly = null
+        bool? OverdueOnly = null,
+        Guid? GroupId = null,
+        Guid? PeriodLabelId = null
     );
 
     public record RefundFilterRequest(
@@ -41,6 +48,8 @@ namespace LinguaCore.Application.DTOs.Request.Filters
         int PageSize = 20,
         string? Search = null,
         Guid? LanguageId = null,
-        Guid? LevelId = null
+        Guid? LevelId = null,
+        Guid? GroupId = null,
+        Guid? PeriodLabelId = null
     );
 }

@@ -317,6 +317,152 @@ public class PaymentService : IPaymentService
         return ApiResponse<PagedResults<PaymentResponse>>.Ok(mapped);
     }
 
+    // ── Payments page: paging helpers + new paged / summary queries ───────────
+    // These sit ON TOP of the existing queries. GetDebtsByBranchAsync (the debt /
+    // overdue business rules) is reused unchanged; nothing below alters how a
+    // payment, debt or refund is calculated.
+
+    private const int MaxPageSize = 100;
+
+    private static (int Page, int PageSize) NormalizePaging(int page, int pageSize)
+        => (page < 1 ? 1 : page, pageSize < 1 ? 20 : Math.Min(pageSize, MaxPageSize));
+
+    public async Task<ApiResponse<PaymentPeriodSummaryResponse>> GetPeriodSummaryAsync(
+        Guid branchId, DateTime from, DateTime to)
+    {
+        from = AsUtc(from);
+        to = AsUtc(to);
+
+        var payments = await _uow.Payments.GetPeriodTotalsAsync(branchId, from, to);
+        var refunds = await _uow.Refunds.GetPeriodTotalsAsync(branchId, from, to);
+
+        return ApiResponse<PaymentPeriodSummaryResponse>.Ok(new PaymentPeriodSummaryResponse(
+            payments.TotalCount,
+            payments.CollectedCount,
+            payments.CollectedTotal,
+            refunds.Count,
+            refunds.TotalRefunded));
+    }
+
+    public async Task<ApiResponse<PagedDebtResults>> GetDebtsPagedAsync(PaymentDebtFilterRequest req)
+    {
+        var (page, pageSize) = NormalizePaging(req.Page, req.PageSize);
+
+        // Debts are DERIVED data (payments x sessions x attendance x enrollments),
+        // so they cannot be paged in SQL. Run the existing calculation once, then
+        // filter + page the result in memory and only send one page over the wire.
+        var all = await GetDebtsByBranchAsync(req.BranchId, req.From, req.To);
+        var debts = (all.Data ?? Enumerable.Empty<PaymentDebtResponse>()).ToList();
+
+        // Summary is over the FULL set (before any filter) so the stat cards and
+        // tab counts keep meaning "everything in the selected month".
+        var outstandingRows = debts.Where(d => !d.IsOverdue).ToList();
+        var overdueRows = debts.Where(d => d.IsOverdue).ToList();
+        var summary = new DebtSummaryResponse(
+            outstandingRows.Count, outstandingRows.Sum(d => d.Balance),
+            overdueRows.Count, overdueRows.Sum(d => d.Balance));
+
+        IEnumerable<PaymentDebtResponse> query = debts;
+
+        if (req.OverdueOnly.HasValue)
+            query = query.Where(d => d.IsOverdue == req.OverdueOnly.Value);
+        if (req.GroupId.HasValue)
+            query = query.Where(d => d.GroupId == req.GroupId.Value);
+        if (req.PeriodLabelId.HasValue)
+            query = query.Where(d => d.PeriodLabelId == req.PeriodLabelId.Value);
+
+        if (req.LanguageId.HasValue || req.LevelId.HasValue)
+        {
+            // The debt row only carries language/level NAMES, so resolve the matching
+            // group ids with one small indexed query instead of comparing strings.
+            var branchId = req.BranchId;
+            var languageId = req.LanguageId;
+            var levelId = req.LevelId;
+            var groupIdsInScope = (await _uow.Groups.FindAsync(g =>
+                    g.BranchId == branchId &&
+                    (languageId == null || g.LanguageLevel.LanguageId == languageId) &&
+                    (levelId == null || g.LanguageLevel.LevelId == levelId)))
+                .Select(g => g.Id)
+                .ToHashSet();
+
+            query = query.Where(d => groupIdsInScope.Contains(d.GroupId));
+        }
+
+        if (!string.IsNullOrWhiteSpace(req.Search))
+        {
+            var term = req.Search.Trim();
+            query = query.Where(d =>
+                d.StudentName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                d.GroupName.Contains(term, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // The unpaged calculation has no defined order, so paging needs one:
+        // longest-waiting first, with Id tie-breakers so pages never repeat/skip rows.
+        var filtered = query
+            .OrderByDescending(d => d.DaysSinceFirstSession)
+            .ThenBy(d => d.StudentName)
+            .ThenBy(d => d.GroupName)
+            .ThenBy(d => d.PeriodLabelName)
+            .ThenBy(d => d.EnrollmentId)
+            .ThenBy(d => d.PeriodLabelId)
+            .ToList();
+
+        var result = new PagedDebtResults
+        {
+            Items = filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
+            Page = page,
+            PageSize = pageSize,
+            TotalCount = filtered.Count,
+            Summary = summary,
+        };
+
+        return ApiResponse<PagedDebtResults>.Ok(result);
+    }
+
+    public async Task<ApiResponse<PagedResults<RefundListResponse>>> GetRefundsPagedAsync(RefundFilterRequest req)
+    {
+        var (page, pageSize) = NormalizePaging(req.Page, req.PageSize);
+
+        var paged = await _uow.Refunds.GetByBranchPagedAsync(
+            req.BranchId,
+            AsUtc(req.From),
+            AsUtc(req.To),
+            page,
+            pageSize,
+            req.Search,
+            req.LanguageId,
+            req.LevelId,
+            req.GroupId,
+            req.PeriodLabelId);
+
+        // Same mapping as EnrollmentService.GetRefundsByBranchAsync.
+        var mapped = new PagedResults<RefundListResponse>
+        {
+            Items = paged.Items.Select(r => new RefundListResponse(
+                r.Id,
+                r.StudentId,
+                r.Student?.Person is null ? "" : $"{r.Student.Person.FirstName} {r.Student.Person.LastName}",
+                r.PaymentId,
+                r.Payment?.EnrollmentId ?? Guid.Empty,
+                r.Payment?.Enrollment?.Group?.Name ?? "",
+                r.Payment?.Enrollment?.Group?.LanguageLevel?.Language?.Name ?? "",
+                r.Payment?.Enrollment?.Group?.LanguageLevel?.Level?.Code ?? "",
+                r.PaymentMethod?.Name ?? "",
+                r.SessionsAttended,
+                r.SessionsTotal,
+                r.AmountPaid,
+                r.CalculatedRefundAmount,
+                r.ActualRefundAmount,
+                r.AdjustmentReason,
+                r.RefundDate)).ToList(),
+            Page = paged.Page,
+            PageSize = paged.PageSize,
+            TotalCount = paged.TotalCount,
+        };
+
+        return ApiResponse<PagedResults<RefundListResponse>>.Ok(mapped);
+    }
+
     public async Task<ApiResponse<IEnumerable<PaymentResponse>>> GetByPeriodAsync(Guid branchId, DateTime from, DateTime to)
     {
         // FIX: `from`/`to` are method parameters that can arrive as

@@ -63,6 +63,28 @@ public record PaymentDebtResponse(
     DateTime? FirstSessionDate,
     int DaysSinceFirstSession,
     bool IsOverdue);
+// Month-level totals that drive the Payments page stat cards and tab counts.
+// Computed server-side so the page never needs the full unpaginated lists.
+public record PaymentPeriodSummaryResponse(
+    int AllCount,
+    int CollectedCount,
+    decimal CollectedTotal,
+    int RefundCount,
+    decimal RefundTotal);
+
+// Totals over the FULL (unfiltered) debt set for the requested window.
+public record DebtSummaryResponse(
+    int OutstandingCount,
+    decimal OutstandingTotal,
+    int OverdueCount,
+    decimal OverdueTotal);
+
+// Paged debts + the unfiltered summary, so stat cards stay correct on every page.
+public class PagedDebtResults : LinguaCore.Domain.Common.PagedResults<PaymentDebtResponse>
+{
+    public DebtSummaryResponse Summary { get; set; } = new(0, 0m, 0, 0m);
+}
+
 public record CommissionLedgerResponse(
     Guid Id,
     string InstructorName,

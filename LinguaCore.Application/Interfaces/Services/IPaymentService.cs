@@ -15,6 +15,11 @@ public interface IPaymentService
     Task<ApiResponse<IEnumerable<CommissionLedgerResponse>>> GetCommissionByInstructorAsync(Guid instructorId, DateTime? from, DateTime? to);
     Task<ApiResponse<PagedResults<PaymentResponse>>> GetByPeriodPagedAsync(PaymentFilterRequest req);
 
+    // New: Payments page - month totals, paged debts, paged refunds
+    Task<ApiResponse<PaymentPeriodSummaryResponse>> GetPeriodSummaryAsync(Guid branchId, DateTime from, DateTime to);
+    Task<ApiResponse<PagedDebtResults>> GetDebtsPagedAsync(PaymentDebtFilterRequest req);
+    Task<ApiResponse<PagedResults<RefundListResponse>>> GetRefundsPagedAsync(RefundFilterRequest req);
+
     // New: offset-paginated instructor commission history
     Task<ApiResponse<PagedResults<CommissionLedgerResponse>>> GetCommissionByInstructorPagedAsync(
         CommissionLedgerFilterRequest req);

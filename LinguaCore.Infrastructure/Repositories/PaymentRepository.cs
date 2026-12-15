@@ -52,7 +52,7 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
 
     // ?? New: offset-paginated, fully server-side filtered query ????????????
     //
-    // Every filter is a native predicate translated straight into SQL —
+    // Every filter is a native predicate translated straight into SQL â€”
     // nothing is pulled into memory before filtering. TotalCount is computed
     // via CountAsync() on the filtered (but unpaged) query, same as the
     // standard Page/PageSize/TotalCount convention.
@@ -99,6 +99,28 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
             PageSize = pageSize,
             TotalCount = totalCount,
         };
+    }
+
+    // Aggregates only - nothing is materialised. Same branch + date predicate as the
+    // paged query, so the numbers always agree with the list.
+    public async Task<(int TotalCount, int CollectedCount, decimal CollectedTotal)> GetPeriodTotalsAsync(
+        Guid branchId, DateTime from, DateTime to)
+    {
+        var fromUtc = from.ToUniversalTime();
+        var toUtc = to.ToUniversalTime();
+
+        var all = _dbSet.AsNoTracking().Where(p =>
+            p.Enrollment.Group.BranchId == branchId &&
+            p.PaymentDate >= fromUtc &&
+            p.PaymentDate <= toUtc);
+
+        var collected = all.Where(p => p.AmountPaid >= p.AmountDue);
+
+        var totalCount = await all.CountAsync();
+        var collectedCount = await collected.CountAsync();
+        var collectedTotal = await collected.SumAsync(p => p.AmountPaid);
+
+        return (totalCount, collectedCount, collectedTotal);
     }
 
         // ?? PERFORMANCE OPTIMIZATION: Batch query for dashboard ??????????????????

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "../context/authStore";
 import { lookupsApi } from "../services/endpoints";
@@ -12,6 +12,7 @@ import {
   Video,
   Shield,
   Tag,
+  Lock,
   Wrench,
   Plus,
   Edit,
@@ -846,25 +847,13 @@ export default function Settings() {
   );
 
   // ── Period Labels ──────────────────────────────────────────────────────────
-  const periodLabels = useSimpleCrud(
-    ["periodLabels"],
-    lookupsApi.getPeriodLabels,
-    lookupsApi.createPeriodLabel,
-    lookupsApi.updatePeriodLabel,
-    lookupsApi.deletePeriodLabel,
-  );
-
-  // Only show period labels created within the last 1 year; anything older
-  // is hidden from this list (still exists in the backend, just not shown here).
-  const visiblePeriodLabels = useMemo(() => {
-    const oneYearAgo = new Date();
-    oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-    return periodLabels.data.filter((pl) => {
-      const created = pl.createdAt || pl.createdOn || pl.dateCreated;
-      if (!created) return true; // no timestamp available — don't hide it
-      return new Date(created) >= oneYearAgo;
-    });
-  }, [periodLabels.data]);
+  // Fixed by the system (First Month … Twelfth Month, seeded by the backend).
+  // Read-only here: no add / edit / delete.
+  const { data: periodLabels = [] } = useQuery({
+    queryKey: ["periodLabels"],
+    queryFn: lookupsApi.getPeriodLabels,
+    select: (r) => r.data?.data || [],
+  });
 
   // ── App Settings ───────────────────────────────────────────────────────────
   const { data: appSettings = [] } = useQuery({
@@ -1303,29 +1292,24 @@ export default function Settings() {
           onClick={() => toggle("periodLabels")}
         >
           <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-            Used on sessions to categorize them by period (e.g. Month 1, Level
-            A1, Term 2). Only labels created within the last year are shown
-            here.
+            Used on sessions and payments to categorize them by period. These 12
+            labels (First Month to Twelfth Month) are fixed by the system and
+            cannot be added, edited or deleted.
           </p>
-          {visiblePeriodLabels.map((pl) => (
-            <InlineRow
+          {periodLabels.map((pl) => (
+            <div
               key={pl.id}
-              item={pl}
-              fields={[{ key: "name", label: "Label name" }]}
-              onSave={(id, data) => periodLabels.update.mutate({ id, data })}
-              onDelete={(id) => periodLabels.remove.mutate(id)}
-            />
+              className="flex items-center gap-2 py-2 px-1 border-b border-gray-100 dark:border-gray-700 last:border-0 text-sm text-gray-800 dark:text-gray-200"
+            >
+              <Lock size={13} className="text-gray-400 flex-shrink-0" />
+              <span>{pl.name}</span>
+            </div>
           ))}
-          {visiblePeriodLabels.length === 0 && (
+          {periodLabels.length === 0 && (
             <p className="text-sm text-gray-400 dark:text-gray-500 text-center py-4">
-              No period labels from the last year
+              No period labels found
             </p>
           )}
-          <AddRow
-            fields={[{ key: "name", label: "e.g. Month 1, Term 2, Level A1" }]}
-            onAdd={(form) => periodLabels.create.mutate(form)}
-            buttonLabel="Add Label"
-          />
         </Section>
 
         {/* ── System Settings ── */}

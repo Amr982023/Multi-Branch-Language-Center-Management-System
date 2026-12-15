@@ -241,17 +241,27 @@ public class LookupsController : ControllerBase
     [HttpPost("period-labels")]
     [Authorize(Policy = PermissionPolicies.LookupsWrite)]
     public async Task<IActionResult> CreatePeriodLabel([FromBody] CreatePeriodLabelRequest req)
-        => Ok(await _service.CreatePeriodLabelAsync(req with { BranchId = CurrentBranchId }));
+    {
+        // Period labels are fixed (seeded) - the service rejects this with a message.
+        var result = await _service.CreatePeriodLabelAsync(req with { BranchId = CurrentBranchId });
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
 
     [HttpPut("period-labels")]
     [Authorize(Policy = PermissionPolicies.LookupsWrite)]
     public async Task<IActionResult> UpdatePeriodLabel([FromBody] UpdatePeriodLabelRequest req)
-        => Ok(await _service.UpdatePeriodLabelAsync(req));
+    {
+        var result = await _service.UpdatePeriodLabelAsync(req);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
 
     [HttpDelete("period-labels/{id}")]
     [Authorize(Policy = PermissionPolicies.LookupsWrite)]
     public async Task<IActionResult> DeletePeriodLabel(Guid id)
-        => Ok(await _service.DeletePeriodLabelAsync(id));
+    {
+        var result = await _service.DeletePeriodLabelAsync(id);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
 
     [HttpGet("settings")]
     [Authorize(Policy = PermissionPolicies.SettingsRead)]

@@ -215,6 +215,23 @@ public static class DatabaseSeeder
             }
             logger.LogInformation("Ensured: PaymentMethods present (global, shared across branches)");
 
+            // ── 4b. Seed the 12 FIXED period labels (First Month ... Twelfth Month) ──
+            // Same pattern as Levels: fixed GUIDs, atomic ON CONFLICT (Id) DO NOTHING.
+            // The extra NOT EXISTS guard (same branch + same name) stops a database
+            // that already has a hand-made "First Month" etc. from getting a duplicate;
+            // existing labels are never modified or removed, so history stays intact.
+            foreach (var d in PeriodLabel.Defaults)
+            {
+                await context.Database.ExecuteSqlInterpolatedAsync($@"
+                    INSERT INTO ""PeriodLabels"" (""Id"", ""BranchId"", ""Name"", ""CreatedAt"", ""ModifiedAt"")
+                    SELECT {d.Id}, {branchId}, {d.Name}, {DateTime.UtcNow}, {DateTime.UtcNow}
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM ""PeriodLabels""
+                        WHERE ""BranchId"" = {branchId} AND ""Name"" = {d.Name})
+                    ON CONFLICT (""Id"") DO NOTHING;");
+            }
+            logger.LogInformation("Ensured: 12 fixed PeriodLabels present");
+
             // ── 5. Seed default Goals + NestedGoals (fixed GUIDs, same pattern) ──
             var allGoalDefs = new (Guid Id, string Name)[]
             {

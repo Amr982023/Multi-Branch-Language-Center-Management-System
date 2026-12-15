@@ -29,6 +29,8 @@ import {
   CheckCircle,
   Search,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   X,
   RotateCcw,
   Clock,
@@ -95,8 +97,54 @@ function buildDateRange(year, month) {
   return { fromIso: from.toISOString(), toIso: to.toISOString() };
 }
 
+// Rows per page for every section of the Payments page.
+const PAGE_SIZE = 20;
+
+// ── Pagination ────────────────────────────────────────────────────────────────
+function Pagination({ page, totalPages, totalCount, pageSize, onPageChange }) {
+  if (!totalCount) return null;
+  const from = (page - 1) * pageSize + 1;
+  const to = Math.min(page * pageSize, totalCount);
+  return (
+    <div className="flex items-center justify-between px-4 py-3 border-t border-gray-100 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-400">
+      <span>
+        {from}–{to} of {totalCount} records
+      </span>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onPageChange(page - 1)}
+          disabled={page <= 1}
+          aria-label="Previous page"
+          className="w-7 h-7 flex items-center justify-center rounded-lg bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-30"
+        >
+          <ChevronLeft size={14} />
+        </button>
+        <span className="text-xs text-gray-400 px-1">
+          Page {page} of {totalPages}
+        </span>
+        <button
+          type="button"
+          onClick={() => onPageChange(page + 1)}
+          disabled={page >= totalPages}
+          aria-label="Next page"
+          className="w-7 h-7 flex items-center justify-center rounded-lg bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-30"
+        >
+          <ChevronRight size={14} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ── Group Combobox ────────────────────────────────────────────────────────────
-function GroupCombobox({ groups = [], value, onChange, disabled }) {
+function GroupCombobox({
+  groups = [],
+  value,
+  onChange,
+  disabled,
+  placeholder,
+}) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const containerRef = useRef(null);
@@ -170,7 +218,7 @@ function GroupCombobox({ groups = [], value, onChange, disabled }) {
           </span>
         ) : (
           <span className="flex-1 text-gray-400">
-            — Select Group ({groups.length} available) —
+            {placeholder ?? `— Select Group (${groups.length} available) —`}
           </span>
         )}
         <span className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
@@ -729,6 +777,17 @@ export default function Payments() {
   const [langFilter, setLangFilter] = useState("");
   const [levelFilter, setLevelFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [groupFilter, setGroupFilter] = useState(""); // groupId
+  const [periodFilter, setPeriodFilter] = useState(""); // periodLabelId
+  const [page, setPage] = useState(1);
+
+  // Every filter change must send the user back to page 1, otherwise they can
+  // be stranded on page 4 of a result that now only has 1 page. Doing it in the
+  // handler (not a useEffect) avoids a wasted request for the old page number.
+  const withReset = (setter) => (value) => {
+    setter(value);
+    setPage(1);
+  };
 
   // ── Month / Year date filters ──────────────────────────────────────────────
   // Default to the current month/year. monthFilter === "" means "whole year".
@@ -742,37 +801,113 @@ export default function Payments() {
 
   const isDebtTab = tab === "outstanding" || tab === "overdue";
   const isRefundTab = tab === "refunds";
+  const isPaymentTab = !isDebtTab && !isRefundTab; // "all" | "collected"
+
+  // ── Server-side filter params (shared by every section) ──────────────────
+  // Language / Level now send ids so the backend can filter in SQL.
+  const commonFilters = {
+    languageId: langFilter || undefined,
+    levelId: levelFilter || undefined,
+    groupId: groupFilter || undefined,
+    periodLabelId: periodFilter || undefined,
+  };
+
+  // "Fully Collected" is just the paid-status view. If the user also picks the
+  // "Unpaid" status on that tab the two contradict (same as before: empty list).
+  const paymentsConflict = tab === "collected" && statusFilter === "unpaid";
+  const effectiveStatus =
+    tab === "collected" ? "paid" : statusFilter || undefined;
+
+  // Keep the previous rows on screen while the next page loads, but never carry
+  // rows over from a different tab (e.g. Outstanding -> Overdue).
+  const keepWithinTab = (prev, prevQuery) =>
+    prevQuery?.queryKey?.[2] === tab ? prev : undefined;
 
   // ── Queries ───────────────────────────────────────────────────────────────
-  // All primary data queries fire together as soon as branchId is known
-  // (i.e. on page mount), regardless of which tab is active. Tabs just
-  // toggle which already-loaded dataset is rendered — they no longer
-  // gate the network request itself. The date window (FROM_ISO/TO_ISO) is
-  // driven by the month/year filters below, so changing either
-  // automatically refetches all three period-scoped queries — but nothing
-  // else (focus, reconnect, remount, timed staleness) triggers a refetch.
-  const { data: pmtRes, isLoading: pmtLoading } = useQuery({
-    queryKey: ["payments-period", branchId, FROM_ISO, TO_ISO],
-    queryFn: () => paymentsApi.getByPeriod(branchId, FROM_ISO, TO_ISO),
+  // Only the ACTIVE tab's list is fetched, one page at a time. Stat cards and
+  // tab counts come from cheap aggregate endpoints so they stay month-wide and
+  // correct no matter which page / filter is showing. Nothing refetches on
+  // focus / reconnect / remount — only on key change or invalidate().
+  const { data: summaryRes } = useQuery({
+    queryKey: ["payments-summary", branchId, FROM_ISO, TO_ISO],
+    queryFn: () => paymentsApi.getPeriodSummary(branchId, FROM_ISO, TO_ISO),
     enabled: !!branchId,
-    placeholderData: (prev) => prev,
     ...QUERY_DEFAULTS,
   });
 
-  const { data: debtRes, isLoading: debtLoading } = useQuery({
-    queryKey: ["payment-debts", branchId, FROM_ISO, TO_ISO],
-    queryFn: () => paymentsApi.getDebts(branchId, FROM_ISO, TO_ISO),
-    enabled: !!branchId,
-    placeholderData: (prev) => prev,
+  const paymentParams = {
+    branchId,
+    from: FROM_ISO,
+    to: TO_ISO,
+    page,
+    pageSize: PAGE_SIZE,
+    status: effectiveStatus,
+    ...commonFilters,
+  };
+  const {
+    data: pmtRes,
+    isLoading: pmtLoading,
+    isFetching: pmtFetching,
+  } = useQuery({
+    queryKey: ["payments-period", "list", tab, paymentParams],
+    queryFn: () => paymentsApi.getByPeriodPaged(paymentParams),
+    enabled: !!branchId && isPaymentTab && !paymentsConflict,
+    placeholderData: keepWithinTab,
     ...QUERY_DEFAULTS,
   });
 
-  const { data: refundRes, isLoading: refundLoading } = useQuery({
-    queryKey: ["refunds-branch", branchId, FROM_ISO, TO_ISO],
+  const debtParams = {
+    from: FROM_ISO,
+    to: TO_ISO,
+    page,
+    pageSize: PAGE_SIZE,
+    overdueOnly: tab === "overdue",
+    ...commonFilters,
+  };
+  const {
+    data: debtRes,
+    isLoading: debtLoading,
+    isFetching: debtFetching,
+  } = useQuery({
+    queryKey: ["payment-debts", "list", tab, branchId, debtParams],
+    queryFn: () => paymentsApi.getDebtsPaged(branchId, debtParams),
+    enabled: !!branchId && isDebtTab,
+    placeholderData: keepWithinTab,
+    ...QUERY_DEFAULTS,
+  });
+
+  // Debt totals feed the stat cards on EVERY tab. On a debt tab they ride along
+  // with the list response (no second calculation); elsewhere a 1-row request
+  // is used purely for its summary.
+  const { data: debtSummaryRes } = useQuery({
+    queryKey: ["payment-debts", "summary", branchId, FROM_ISO, TO_ISO],
     queryFn: () =>
-      enrollmentsApi.getRefundsByBranch(branchId, FROM_ISO, TO_ISO),
-    enabled: !!branchId,
-    placeholderData: (prev) => prev,
+      paymentsApi.getDebtsPaged(branchId, {
+        from: FROM_ISO,
+        to: TO_ISO,
+        page: 1,
+        pageSize: 1,
+      }),
+    enabled: !!branchId && !isDebtTab,
+    ...QUERY_DEFAULTS,
+  });
+
+  const refundParams = {
+    from: FROM_ISO,
+    to: TO_ISO,
+    page,
+    pageSize: PAGE_SIZE,
+    ...commonFilters,
+  };
+  const {
+    data: refundRes,
+    isLoading: refundLoading,
+    isFetching: refundFetching,
+  } = useQuery({
+    queryKey: ["refunds-branch", "list", tab, branchId, refundParams],
+    queryFn: () => paymentsApi.getRefundsPaged(branchId, refundParams),
+    enabled: !!branchId && isRefundTab,
+    placeholderData: keepWithinTab,
     ...QUERY_DEFAULTS,
   });
 
@@ -803,59 +938,69 @@ export default function Payments() {
     ...QUERY_DEFAULTS,
   });
 
-  const payments = pmtRes?.data?.data || [];
-  const allDebts = debtRes?.data?.data || [];
-  const refundRecords = refundRes?.data?.data || [];
+  const paymentPage = pmtRes?.data?.data;
+  const debtPage = debtRes?.data?.data;
+  const refundPage = refundRes?.data?.data;
+
+  const payments = paymentsConflict ? [] : paymentPage?.items || [];
+  const debtRows = debtPage?.items || [];
+  const refundRecords = refundPage?.items || [];
   const groups = grpRes?.data?.data || [];
   const methods = mthRes?.data?.data || [];
   const languages = langRes?.data?.data || [];
   const levels = levelsRes?.data?.data || [];
   const periodLabels = periodRes?.data?.data || [];
 
-  // ── Derived lists ─────────────────────────────────────────────────────────
-  const collected = payments.filter((p) => p.amountPaid >= p.amountDue);
-  const outstanding = allDebts.filter((d) => !d.isOverdue);
-  const overdue = allDebts.filter((d) => d.isOverdue);
+  // ── Pagination state for whichever section is showing ────────────────────
+  const activePage = isDebtTab
+    ? debtPage
+    : isRefundTab
+      ? refundPage
+      : paymentsConflict
+        ? undefined
+        : paymentPage;
+  const totalCount = activePage?.totalCount ?? 0;
+  const totalPages = Math.max(1, activePage?.totalPages ?? 1);
+  const isFetchingList = isDebtTab
+    ? debtFetching
+    : isRefundTab
+      ? refundFetching
+      : pmtFetching;
 
-  const filterDebts = (list) =>
-    list.filter((d) => {
-      if (langFilter && d.languageName !== langFilter) return false;
-      if (levelFilter && d.levelCode !== levelFilter) return false;
-      return true;
-    });
+  // After a mutation the last page can disappear — step back to a valid one.
+  useEffect(() => {
+    if (activePage && page > totalPages) setPage(totalPages);
+  }, [activePage, page, totalPages]);
 
-  const getPaymentList = () => {
-    const base = tab === "collected" ? collected : payments;
-    return base.filter((p) => {
-      if (langFilter && p.languageName !== langFilter) return false;
-      if (levelFilter && p.levelCode !== levelFilter) return false;
-      if (statusFilter === "paid" && p.amountPaid < p.amountDue) return false;
-      if (statusFilter === "unpaid" && p.amountPaid >= p.amountDue)
-        return false;
-      return true;
-    });
+  // ── Stats (month-wide, independent of page / filters) ────────────────────
+  const summary = summaryRes?.data?.data;
+  const debtSummary = debtPage?.summary ?? debtSummaryRes?.data?.data?.summary;
+
+  const totalCollected = summary?.collectedTotal ?? 0;
+  const totalOutstanding = debtSummary?.outstandingTotal ?? 0;
+  const totalOverdue = debtSummary?.overdueTotal ?? 0;
+  const totalRefunded = summary?.refundTotal ?? 0;
+
+  const tabCounts = {
+    all: summary?.allCount,
+    collected: summary?.collectedCount,
+    outstanding: debtSummary?.outstandingCount,
+    overdue: debtSummary?.overdueCount,
+    refunds: summary?.refundCount,
   };
 
-  const getRefundList = () =>
-    refundRecords.filter((r) => {
-      if (langFilter && r.languageName !== langFilter) return false;
-      if (levelFilter && r.levelCode !== levelFilter) return false;
-      return true;
-    });
-
-  // ── Stats ─────────────────────────────────────────────────────────────────
-  const totalCollected = collected.reduce((s, p) => s + p.amountPaid, 0);
-  const totalOutstanding = outstanding.reduce((s, d) => s + d.balance, 0);
-  const totalOverdue = overdue.reduce((s, d) => s + d.balance, 0);
-  const totalRefunded = refundRecords.reduce(
-    (s, r) => s + r.actualRefundAmount,
-    0,
-  );
-
+  // Drop inactive caches (other pages / tabs of this screen) so they can't come
+  // back stale after a payment; refetch only what is on screen.
   const invalidate = () => {
-    qc.invalidateQueries(["payments-period"]);
-    qc.invalidateQueries(["payment-debts"]);
-    qc.invalidateQueries(["refunds-branch"]);
+    [
+      "payments-period",
+      "payment-debts",
+      "refunds-branch",
+      "payments-summary",
+    ].forEach((key) => {
+      qc.invalidateQueries({ queryKey: [key], refetchType: "active" });
+      qc.removeQueries({ queryKey: [key], type: "inactive" });
+    });
   };
 
   const getGmailAction = (row) => ({
@@ -1047,6 +1192,9 @@ export default function Payments() {
     setLangFilter("");
     setLevelFilter("");
     setStatusFilter("");
+    setGroupFilter("");
+    setPeriodFilter("");
+    setPage(1);
   };
 
   return (
@@ -1093,19 +1241,19 @@ export default function Payments() {
         <div className="p-4 border-b dark:border-gray-700 space-y-3">
           <Tabs
             tabs={[
-              { key: "all", label: "All", count: payments.length },
+              { key: "all", label: "All", count: tabCounts.all },
               {
                 key: "collected",
                 label: "Fully Collected",
-                count: collected.length,
+                count: tabCounts.collected,
               },
               {
                 key: "outstanding",
                 label: "Outstanding",
-                count: outstanding.length,
+                count: tabCounts.outstanding,
               },
-              { key: "overdue", label: "Overdue", count: overdue.length },
-              { key: "refunds", label: "Refunds", count: refundRecords.length },
+              { key: "overdue", label: "Overdue", count: tabCounts.overdue },
+              { key: "refunds", label: "Refunds", count: tabCounts.refunds },
             ]}
             active={tab}
             onChange={resetFilters}
@@ -1117,7 +1265,7 @@ export default function Payments() {
               className="input w-32 text-sm"
               value={monthFilter}
               onChange={(e) =>
-                setMonthFilter(
+                withReset(setMonthFilter)(
                   e.target.value === "" ? "" : Number(e.target.value),
                 )
               }
@@ -1132,7 +1280,7 @@ export default function Payments() {
             <select
               className="input w-24 text-sm"
               value={yearFilter}
-              onChange={(e) => setYearFilter(Number(e.target.value))}
+              onChange={(e) => withReset(setYearFilter)(Number(e.target.value))}
             >
               {YEAR_OPTIONS.map((y) => (
                 <option key={y} value={y}>
@@ -1143,11 +1291,11 @@ export default function Payments() {
             <select
               className="input w-36 text-sm"
               value={langFilter}
-              onChange={(e) => setLangFilter(e.target.value)}
+              onChange={(e) => withReset(setLangFilter)(e.target.value)}
             >
               <option value="">All Languages</option>
               {languages.map((l) => (
-                <option key={l.id} value={l.name}>
+                <option key={l.id} value={l.id}>
                   {l.name}
                 </option>
               ))}
@@ -1155,12 +1303,32 @@ export default function Payments() {
             <select
               className="input w-28 text-sm"
               value={levelFilter}
-              onChange={(e) => setLevelFilter(e.target.value)}
+              onChange={(e) => withReset(setLevelFilter)(e.target.value)}
             >
               <option value="">All Levels</option>
               {levels.map((l) => (
-                <option key={l.id} value={l.name}>
+                <option key={l.id} value={l.id}>
                   {l.name}
+                </option>
+              ))}
+            </select>
+            <div className="w-64">
+              <GroupCombobox
+                groups={groups}
+                value={groupFilter}
+                onChange={withReset(setGroupFilter)}
+                placeholder="All Groups"
+              />
+            </div>
+            <select
+              className="input w-40 text-sm"
+              value={periodFilter}
+              onChange={(e) => withReset(setPeriodFilter)(e.target.value)}
+            >
+              <option value="">All Periods</option>
+              {periodLabels.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
                 </option>
               ))}
             </select>
@@ -1168,7 +1336,7 @@ export default function Payments() {
               <select
                 className="input w-32 text-sm"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => withReset(setStatusFilter)(e.target.value)}
               >
                 <option value="">All Status</option>
                 <option value="paid">Paid</option>
@@ -1179,80 +1347,96 @@ export default function Payments() {
         </div>
 
         {/* ── Tab content ── */}
-        {isDebtTab ? (
-          <>
-            <div
-              className={`mx-4 mt-4 mb-2 rounded-lg border p-4 text-sm ${
-                tab === "overdue"
-                  ? "border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-900/20"
-                  : "border-yellow-200 bg-yellow-50 dark:border-yellow-800 dark:bg-yellow-900/20"
-              }`}
-            >
-              <h3 className="font-semibold mb-2">
-                {tab === "overdue"
-                  ? "Overdue Determination Rules"
-                  : "Outstanding Balance Calculation"}
-              </h3>
+        <div
+          className={
+            isFetchingList
+              ? "opacity-60 transition-opacity"
+              : "transition-opacity"
+          }
+        >
+          {isDebtTab ? (
+            <>
+              <div
+                className={`mx-4 mt-4 mb-2 rounded-lg border p-4 text-sm ${
+                  tab === "overdue"
+                    ? "border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-900/20"
+                    : "border-yellow-200 bg-yellow-50 dark:border-yellow-800 dark:bg-yellow-900/20"
+                }`}
+              >
+                <h3 className="font-semibold mb-2">
+                  {tab === "overdue"
+                    ? "Overdue Determination Rules"
+                    : "Outstanding Balance Calculation"}
+                </h3>
 
-              <p className="mb-2 text-gray-700 dark:text-gray-300">
-                The period start date is determined using the following
-                priority:
-              </p>
+                <p className="mb-2 text-gray-700 dark:text-gray-300">
+                  The period start date is determined using the following
+                  priority:
+                </p>
 
-              <ol className="list-decimal ml-5 space-y-1 text-gray-700 dark:text-gray-300">
-                <li>
-                  Student's <strong>first attended session</strong> (Present and
-                  not reverted) within the selected period.
-                </li>
-                <li>
-                  If no attendance exists, the system uses the{" "}
-                  <strong>first scheduled session</strong> for that period and
-                  group.
-                </li>
-                <li>
-                  If no sessions exist, the system falls back to the{" "}
-                  <strong>Group Period creation date</strong>.
-                </li>
-                <li>
-                  If no Group Period exists, the{" "}
-                  <strong>Enrollment Date</strong> is used as the final
-                  fallback.
-                </li>
-              </ol>
+                <ol className="list-decimal ml-5 space-y-1 text-gray-700 dark:text-gray-300">
+                  <li>
+                    Student's <strong>first attended session</strong> (Present
+                    and not reverted) within the selected period.
+                  </li>
+                  <li>
+                    If no attendance exists, the system uses the{" "}
+                    <strong>first scheduled session</strong> for that period and
+                    group.
+                  </li>
+                  <li>
+                    If no sessions exist, the system falls back to the{" "}
+                    <strong>Group Period creation date</strong>.
+                  </li>
+                  <li>
+                    If no Group Period exists, the{" "}
+                    <strong>Enrollment Date</strong> is used as the final
+                    fallback.
+                  </li>
+                </ol>
 
-              <p className="mt-3 text-gray-700 dark:text-gray-300">
-                For enrollments with <strong>Pending</strong> status,
-                calculation starts from the student's{" "}
-                <strong>first attendance date</strong>.
-              </p>
-            </div>
+                <p className="mt-3 text-gray-700 dark:text-gray-300">
+                  For enrollments with <strong>Pending</strong> status,
+                  calculation starts from the student's{" "}
+                  <strong>first attendance date</strong>.
+                </p>
+              </div>
 
-            <DebtTable
-              loading={debtLoading}
-              data={filterDebts(tab === "outstanding" ? outstanding : overdue)}
-              emptyMsg={
-                tab === "outstanding"
-                  ? "No outstanding payments."
-                  : "No overdue payments."
-              }
-              onSettle={(row) => setSettleTarget(row)}
+              <DebtTable
+                loading={debtLoading}
+                data={debtRows}
+                emptyMsg={
+                  tab === "outstanding"
+                    ? "No outstanding payments."
+                    : "No overdue payments."
+                }
+                onSettle={(row) => setSettleTarget(row)}
+              />
+            </>
+          ) : isRefundTab ? (
+            <Table
+              loading={refundLoading}
+              data={refundRecords}
+              emptyMsg="No refunds found."
+              columns={refundColumns}
             />
-          </>
-        ) : isRefundTab ? (
-          <Table
-            loading={refundLoading}
-            data={getRefundList()}
-            emptyMsg="No refunds found."
-            columns={refundColumns}
-          />
-        ) : (
-          <Table
-            loading={pmtLoading}
-            data={getPaymentList()}
-            emptyMsg="No payments found."
-            columns={paymentColumns}
-          />
-        )}
+          ) : (
+            <Table
+              loading={pmtLoading && !paymentsConflict}
+              data={payments}
+              emptyMsg="No payments found."
+              columns={paymentColumns}
+            />
+          )}
+        </div>
+
+        <Pagination
+          page={page}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          pageSize={PAGE_SIZE}
+          onPageChange={(p) => setPage(Math.min(Math.max(1, p), totalPages))}
+        />
       </div>
 
       <Modal

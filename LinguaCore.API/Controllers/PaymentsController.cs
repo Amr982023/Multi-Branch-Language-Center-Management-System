@@ -40,7 +40,7 @@ public class PaymentsController : ControllerBase
     public async Task<IActionResult> GetByGroup(Guid groupId)
         => Ok(await _service.GetByGroupAsync(groupId));
 
-    // ?? Legacy, unpaginated — kept until the frontend is migrated ??????????
+    // ?? Legacy, unpaginated â€” kept until the frontend is migrated ??????????
     [HttpGet("period")]
     [Authorize(Policy = PermissionPolicies.PaymentsRead)]
     public async Task<IActionResult> GetByPeriod(
@@ -60,6 +60,41 @@ public class PaymentsController : ControllerBase
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
+    // New: month totals for the stat cards / tab counts (aggregates only, no rows)
+    // GET /api/payments/period/summary?branchId=...&from=...&to=...
+    [HttpGet("period/summary")]
+    [Authorize(Policy = PermissionPolicies.PaymentsRead)]
+    public async Task<IActionResult> GetPeriodSummary(
+        [FromQuery] Guid branchId,
+        [FromQuery] DateTime from,
+        [FromQuery] DateTime to)
+    {
+        var result = await _service.GetPeriodSummaryAsync(branchId, from, to);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    // New: paged + filtered debts (outstanding / overdue)
+    // GET /api/payments/debts/{branchId}/paged?from=...&to=...&page=1&pageSize=20
+    //     &overdueOnly=true|false&groupId=...&periodLabelId=...&languageId=...&levelId=...&search=...
+    [HttpGet("debts/{branchId:guid}/paged")]
+    [Authorize(Policy = PermissionPolicies.PaymentsRead)]
+    public async Task<IActionResult> GetDebtsPaged(Guid branchId, [FromQuery] PaymentDebtFilterRequest filter)
+    {
+        var result = await _service.GetDebtsPagedAsync(filter with { BranchId = branchId });
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    // New: paged + filtered refunds
+    // GET /api/payments/refunds/branch/{branchId}/paged?from=...&to=...&page=1&pageSize=20
+    //     &groupId=...&periodLabelId=...&languageId=...&levelId=...&search=...
+    [HttpGet("refunds/branch/{branchId:guid}/paged")]
+    [Authorize(Policy = PermissionPolicies.PaymentsRead)]
+    public async Task<IActionResult> GetRefundsPaged(Guid branchId, [FromQuery] RefundFilterRequest filter)
+    {
+        var result = await _service.GetRefundsPagedAsync(filter with { BranchId = branchId });
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
     [HttpPost("settle-balance")]
     [Authorize(Policy = PermissionPolicies.PaymentsWrite)]
     public async Task<IActionResult> SettleBalance([FromBody] SettleOutstandingBalanceRequest req)
@@ -76,7 +111,7 @@ public class PaymentsController : ControllerBase
         [FromQuery] DateTime? to = null)
         => Ok(await _service.GetDebtsByBranchAsync(branchId, from, to));
 
-    // ?? Legacy, unpaginated — kept until the frontend is migrated ??????????
+    // ?? Legacy, unpaginated â€” kept until the frontend is migrated ??????????
     [HttpGet("commission/instructor/{instructorId:guid}")]
     [Authorize(Policy = PermissionPolicies.PaymentsRead)]
     public async Task<IActionResult> GetCommission(

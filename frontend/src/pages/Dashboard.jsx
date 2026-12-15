@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { instructorsApi } from "../services/endpoints";
 import { useAuthStore } from "../context/authStore";
@@ -85,6 +85,36 @@ const PAGE_SIZE = 10;
 
 const filterInputCls =
   "px-2 py-1.5 text-xs rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200";
+
+// Date inputs fire onChange for every valid intermediate value while the user types
+// a year ("0002" -> "0020" -> "0202" -> "2026"), and each one would launch a heavy
+// dashboard request. Debounce ONLY from/to; instructor and page changes stay instant.
+function useQueryFilters(filters, delay = 400) {
+  const [dates, setDates] = useState({ from: filters.from, to: filters.to });
+  useEffect(() => {
+    if (dates.from === filters.from && dates.to === filters.to) return;
+    const t = setTimeout(
+      () => setDates({ from: filters.from, to: filters.to }),
+      delay,
+    );
+    return () => clearTimeout(t);
+  }, [filters.from, filters.to, dates.from, dates.to, delay]);
+  return useMemo(
+    () => ({ ...filters, from: dates.from, to: dates.to }),
+    [filters, dates.from, dates.to],
+  );
+}
+
+// Panes keep the previous data on screen while a new request runs
+// (keepPreviousData), which looks "frozen" on slow requests - show that work is happening.
+function Updating({ show }) {
+  if (!show) return null;
+  return (
+    <span className="text-xs text-blue-500 dark:text-blue-400 animate-pulse">
+      Updating…
+    </span>
+  );
+}
 
 function RangeFilter({ filters, onChange, instructors = [], showInstructor = true }) {
   const hasFilter = filters.from || filters.to || filters.instructorId;
@@ -735,9 +765,10 @@ function OverviewPane({ branchId }) {
 // STUDENTS
 // ══════════════════════════════════════════════════════════════
 function StudentsPane({ branchId, filters, onFiltersChange }) {
-  const { data: s, isLoading } = useQuery({
-    queryKey: ["dash-students", branchId, filters.from, filters.to],
-    queryFn: () => getStudentSummary(branchId, filters),
+  const qf = useQueryFilters(filters);
+  const { data: s, isLoading, isFetching } = useQuery({
+    queryKey: ["dash-students", branchId, qf.from, qf.to],
+    queryFn: () => getStudentSummary(branchId, qf),
     enabled: !!branchId,
     placeholderData: keepPreviousData,
   });
@@ -772,6 +803,7 @@ function StudentsPane({ branchId, filters, onFiltersChange }) {
       <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
         <PeriodBadge label="All time (snapshot) · early exit rate: selected date range" />
         <RangeFilter filters={filters} onChange={onFiltersChange} showInstructor={false} />
+        <Updating show={isFetching} />
       </div>
       <SecTitle>Student statistics</SecTitle>
       <G cols={4}>
@@ -959,9 +991,12 @@ function GroupsPane({ branchId }) {
 // PAYMENTS
 // ══════════════════════════════════════════════════════════════
 function PaymentsPane({ branchId, filters, onFiltersChange, instructors }) {
-  const { data: f, isLoading } = useQuery({
-    queryKey: ["dash-payments-rich", branchId, filters],
-    queryFn: () => getPaymentSummaryRich(branchId, filters),
+  const qf = useQueryFilters(filters);
+  const { data: f, isLoading, isFetching } = useQuery({
+    // `page` is deliberately NOT part of the key: payments-rich no longer pages
+    // anything, so a page change must not re-run this heavy request.
+    queryKey: ["dash-payments-rich", branchId, qf.from, qf.to, qf.instructorId],
+    queryFn: () => getPaymentSummaryRich(branchId, qf),
     enabled: !!branchId,
     placeholderData: keepPreviousData,
   });
@@ -1024,6 +1059,7 @@ function PaymentsPane({ branchId, filters, onFiltersChange, instructors }) {
       <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
         <PeriodBadge label={f?.periodLabel || "All time"} />
         <RangeFilter filters={filters} onChange={onFiltersChange} instructors={instructors} />
+        <Updating show={isFetching} />
         <Pager
           page={filters.page}
           total={f?.byGroupTotal}
@@ -1345,9 +1381,10 @@ function PaymentsPane({ branchId, filters, onFiltersChange, instructors }) {
 //   instructorMonthly: [{ name, sessions, commission }]  — sorted by sessions desc
 //   instructorClosing: [{ name, sessions }]               — sessions swept into a closing
 function InstructorsPane({ branchId, filters, onFiltersChange, instructors }) {
-  const { data, isLoading } = useQuery({
-    queryKey: ["dash-instructors-rich", branchId, filters],
-    queryFn: () => getInstructorSummaryRich(branchId, filters),
+  const qf = useQueryFilters(filters);
+  const { data, isLoading, isFetching } = useQuery({
+    queryKey: ["dash-instructors-rich", branchId, qf],
+    queryFn: () => getInstructorSummaryRich(branchId, qf),
     enabled: !!branchId,
     placeholderData: keepPreviousData,
   });
@@ -1375,6 +1412,7 @@ function InstructorsPane({ branchId, filters, onFiltersChange, instructors }) {
       <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
         <PeriodBadge label={data?.periodLabel || "All time"} />
         <RangeFilter filters={filters} onChange={onFiltersChange} instructors={instructors} />
+        <Updating show={isFetching} />
         <Pager
           page={filters.page}
           total={Math.max(data?.instructorMonthlyTotal || 0, data?.instructorClosingTotal || 0)}
@@ -1457,9 +1495,10 @@ function InstructorsPane({ branchId, filters, onFiltersChange, instructors }) {
 // EXAMS
 // ══════════════════════════════════════════════════════════════
 function ExamsPane({ branchId, filters, onFiltersChange, instructors }) {
-  const { data: g, isLoading } = useQuery({
-    queryKey: ["dash-exams-rich", branchId, filters],
-    queryFn: () => getExamSummaryRich(branchId, filters),
+  const qf = useQueryFilters(filters);
+  const { data: g, isLoading, isFetching } = useQuery({
+    queryKey: ["dash-exams-rich", branchId, qf],
+    queryFn: () => getExamSummaryRich(branchId, qf),
     enabled: !!branchId,
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
@@ -1483,6 +1522,7 @@ function ExamsPane({ branchId, filters, onFiltersChange, instructors }) {
       <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
         <PeriodBadge label={g?.periodLabel || "All time"} />
         <RangeFilter filters={filters} onChange={onFiltersChange} instructors={instructors} />
+        <Updating show={isFetching} />
         <Pager
           page={filters.page}
           total={Math.max(g?.groupExamRankTotal || 0, g?.studentPassRateTotal || 0)}

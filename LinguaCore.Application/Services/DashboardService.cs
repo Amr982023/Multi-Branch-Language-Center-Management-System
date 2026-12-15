@@ -55,7 +55,7 @@ public class DashboardService : IDashboardService
                 (!branchId.HasValue || l.Group.BranchId == branchId.Value)))
             .Sum(l => l.CommissionAmount);
 
-        // FIX: was missing branch filtering entirely — refunds from every
+        // FIX: was missing branch filtering entirely â€” refunds from every
         // branch were being summed regardless of the requested branchId.
         var refunds = await _uow.Repository<RefundRecord>().Query()
             .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
@@ -64,7 +64,7 @@ public class DashboardService : IDashboardService
             .ToListAsync();
         var totalRefunds = refunds.Sum(r => r.RefundAmount);
 
-        // FIX: was using Enrollments.GetOverdueAsync() — a third, inconsistent
+        // FIX: was using Enrollments.GetOverdueAsync() â€” a third, inconsistent
         // definition of "overdue" that doesn't match the reference-date/threshold
         // logic in GetDebtsByBranchAsync (the one the Payments page actually uses).
         // Delegate to the same source of truth instead.
@@ -307,17 +307,6 @@ public class DashboardService : IDashboardService
             .OrderByDescending(x => x.Amount)
             .ToList();
 
-        // YTD data
-        var yearStart = AsUtc(new DateTime(DateTime.UtcNow.Year, 1, 1));
-        var ytdPayments = ScopePayments((await _uow.Payments.GetByPeriodAsync(yearStart, DateTime.UtcNow)).ToList());
-        var byMonthYTD = ytdPayments
-            .GroupBy(p => p.PaymentDate.Month)
-            .OrderBy(g => g.Key)
-            .Select(g => new MonthAmount(
-                new DateTime(DateTime.UtcNow.Year, g.Key, 1).ToString("MMM"),
-                g.Sum(p => p.AmountPaid)))
-            .ToList();
-
         // Build all year/month date ranges upfront
         var yearRanges = new List<(DateTime from, DateTime to, string key)>();
         for (var y = DateTime.UtcNow.Year - 2; y <= DateTime.UtcNow.Year; y++)
@@ -340,6 +329,20 @@ public class DashboardService : IDashboardService
         // KEY OPTIMIZATION: Batch fetch all year and month payments in 1 query instead of 9 separate queries
         var yearMonthPayments = await _uow.Payments.GetPaymentsByMultipleRangeAsync(
             yearRanges.Concat(monthlyRanges).ToList(), branchId, instructorId);
+
+        // YTD data. This is exactly the "year_<current>" range (Jan 1 -> now, same
+        // branch/instructor scope) that the batch query above already fetched, so reuse
+        // it instead of running a second, identical full payments query.
+        var ytdPayments = yearMonthPayments.TryGetValue($"year_{DateTime.UtcNow.Year}", out var currentYearPayments)
+            ? currentYearPayments
+            : new List<Payment>();
+        var byMonthYTD = ytdPayments
+            .GroupBy(p => p.PaymentDate.Month)
+            .OrderBy(g => g.Key)
+            .Select(g => new MonthAmount(
+                new DateTime(DateTime.UtcNow.Year, g.Key, 1).ToString("MMM"),
+                g.Sum(p => p.AmountPaid)))
+            .ToList();
 
         // Build year data
         var byYear = new List<YearAmount>();

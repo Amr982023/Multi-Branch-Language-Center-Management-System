@@ -12,7 +12,7 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
 
 
     public async Task<IEnumerable<Enrollment>> FindAsync(Expression<Func<Enrollment, bool>> predicate)
-        => await _dbSet.AsNoTracking().Where(predicate).Include(E => E.Student).ThenInclude(S => S.Person).Include(e => e.EnrollStatus).ToListAsync();
+        => await _dbSet.Where(predicate).Include(E => E.Student).ThenInclude(S => S.Person).Include(e => e.EnrollStatus).ToListAsync();
 
     public async Task<IEnumerable<Enrollment>> GetByGroupIdsAsync(IEnumerable<Guid> groupIds, IEnumerable<string> statuses)
     => await _dbSet
@@ -40,9 +40,11 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
             .Where(e => e.GroupId == groupId)
             .ToListAsync();
 
+    // Tracked on purpose: PaymentService / EnrollmentService / SettleBalance load an enrollment
+    // (with its Payments, Group, Student...) here and then Update()/Remove() it. Untracked copies
+    // collide with tracked instances of the same rows (Group, Payments...) and throw.
     public async Task<Enrollment?> GetWithDetailsAsync(Guid id)
         => await _dbSet
-            .AsNoTracking()
             .AsSplitQuery()
             .Include(e => e.Student).ThenInclude(s => s.Person)
             .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)

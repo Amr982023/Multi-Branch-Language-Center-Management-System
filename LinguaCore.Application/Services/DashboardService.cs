@@ -301,6 +301,15 @@ public class DashboardService : IDashboardService
             .GroupBy(p => p.PaymentMethod?.Name ?? "Unknown")
             .ToDictionary(g => g.Key, g => g.Sum(p => p.AmountPaid));
 
+        // Collected per group for the selected period (same grouping as before). Computed from the
+        // payments already in memory, so it costs no extra query. The full list is returned and the
+        // dashboard pages it on the client (its query key no longer includes the page).
+        var byGroup = payments
+            .GroupBy(p => p.Enrollment?.Group?.Name ?? "Unknown group")
+            .Select(g => new NameAmount(g.Key, g.Sum(p => p.AmountPaid)))
+            .OrderByDescending(x => x.Amount)
+            .ToList();
+
         var byClosingType = allLedgers
             .GroupBy(l => string.IsNullOrWhiteSpace(l.PeriodLabel) ? "Uncategorized" : l.PeriodLabel)
             .Select(g => new NameAmount(g.Key, g.Sum(l => l.GrossPayment)))
@@ -385,12 +394,11 @@ public class DashboardService : IDashboardService
             }
         }
 
-        // Return summary KPI cards only (no group breakdown). Every KPI is computed over
-        // the full filtered range. This optimizes both response payload and query performance.
+        // Every KPI is computed over the full filtered range.
         return ApiResponse<PaymentSummaryRichResponse>.Ok(new PaymentSummaryRichResponse(
             netRevenue, totalCollected, totalExpected, totalRefunds, totalCommissions,
             periodDeductions, cashInDrawerAfterPeriod, overdueCount,
-            byMethod, byClosingType, byMonthYTD, byYear, monthlyTrend, label));
+            byMethod, byGroup, byClosingType, byMonthYTD, byYear, monthlyTrend, label, byGroup.Count));
     }
 
     public async Task<ApiResponse<InstructorSummaryRichResponse>> GetInstructorSummaryRichAsync(

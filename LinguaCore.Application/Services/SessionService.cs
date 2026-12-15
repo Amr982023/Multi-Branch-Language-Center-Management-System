@@ -594,6 +594,13 @@ public class SessionService : ISessionService
 
     public async Task<ApiResponse<IEnumerable<AttendanceResponse>>> GetAttendanceBySessionAsync(Guid sessionId)
     {
+        // Keep the original contract: an unknown session id is a failure, not an empty list.
+        var sessionExists = await _uow.Repository<Session>().Query()
+            .AsNoTracking()
+            .AnyAsync(s => s.Id == sessionId);
+        if (!sessionExists)
+            return ApiResponse<IEnumerable<AttendanceResponse>>.Fail("Session not found.");
+
         // FIX: Pure SQL projections - NO entity materialization, NO ChangeTracker.
         // GroupBy and deduplication happen in SQL, not in LINQ-to-Objects.
 
@@ -609,6 +616,8 @@ public class SessionService : ISessionService
                 LastName = e.Student.Person.LastName
             })
             .Distinct()  // SQL DISTINCT, done server-side
+            // DISTINCT has no inherent order: sort explicitly so the student list is stable.
+            .OrderBy(x => x.FirstName).ThenBy(x => x.LastName).ThenBy(x => x.StudentId)
             .ToListAsync();
 
         // Query 2: Get attendance records as pure projections (no entities)

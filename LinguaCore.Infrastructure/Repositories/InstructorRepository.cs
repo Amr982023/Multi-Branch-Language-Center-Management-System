@@ -46,9 +46,9 @@ public class InstructorRepository : GenericRepository<Instructor>, IInstructorRe
         return (items, total);
     }
 
+    // Tracked on purpose: InstructorService.UpdateAsync / ToggleActiveAsync modify and Update() it.
     public async Task<Instructor?> GetWithDetailsAsync(Guid id)
         => await _dbSet
-            .AsNoTracking()
             .AsSplitQuery()
             .Include(i => i.Person)
             .Include(i => i.Branch)

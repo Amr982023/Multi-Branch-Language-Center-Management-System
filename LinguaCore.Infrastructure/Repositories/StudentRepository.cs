@@ -146,9 +146,10 @@ public class StudentRepository : GenericRepository<Student>, IStudentRepository
             .ToListAsync();
 
   
+    // Tracked on purpose: StudentService.UpdateAsync edits the loaded entity and saves WITHOUT
+    // calling Update() (relies on change tracking). Untracked, student edits would not persist.
     public async Task<Student?> GetWithDetailsAsync(Guid id)
         => await _dbSet
-            .AsNoTracking()
             .AsSplitQuery()
             .Include(s => s.Person)
             .Include(s => s.Branch)

@@ -37,14 +37,18 @@ public class GenericRepository<T> : IGenericRepository<T> where T : BaseEntity
     public async Task<T?> GetByIdAsync(Guid id)
         => await _dbSet.FindAsync(id);
 
+    // Read-only listing (every caller only maps / counts the result): safe to keep untracked.
     public async Task<IEnumerable<T>> GetAllAsync()
         => await _dbSet.AsNoTracking().ToListAsync();
 
+    // FindAsync / FirstOrDefaultAsync are TRACKED on purpose: services load an entity with
+    // them, change its properties and call SaveChangesAsync (often without Update()).
+    // Making these untracked silently stops those edits from being saved.
     public async Task<IEnumerable<T>> FindAsync(Expression<Func<T, bool>> predicate)
-        => await _dbSet.Where(predicate).AsNoTracking().ToListAsync();
+        => await _dbSet.Where(predicate).ToListAsync();
 
     public async Task<T?> FirstOrDefaultAsync(Expression<Func<T, bool>> predicate)
-        => await _dbSet.AsNoTracking().FirstOrDefaultAsync(predicate);
+        => await _dbSet.FirstOrDefaultAsync(predicate);
 
     public async Task AddAsync(T entity)
         => await _dbSet.AddAsync(entity);

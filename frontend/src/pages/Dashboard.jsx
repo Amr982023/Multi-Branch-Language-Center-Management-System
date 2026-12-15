@@ -1020,14 +1020,21 @@ function PaymentsPane({ branchId, filters, onFiltersChange, instructors }) {
   const maxMethod = methods.length ? Math.max(...methods.map(([, v]) => v)) : 1;
   const methodColors = ["#1D9E75", "#378ADD", "#7F77DD", "#EF9F27", "#D85A30"];
 
-  // The API returns every group; page it here (the query key has no `page`, so paging
-  // does not re-run the heavy request).
+  // The API returns every group (largest first). Show the top 10 and fold the rest into one
+  // "Others" slice so the chart stays readable, no group is hidden and no pager is needed.
   const byGroupAll = f?.byGroup || [];
-  const groupPage = filters.page || 1;
-  const byGroup = byGroupAll.slice(
-    (groupPage - 1) * PAGE_SIZE,
-    groupPage * PAGE_SIZE,
-  );
+  const byGroup =
+    byGroupAll.length > PAGE_SIZE
+      ? [
+          ...byGroupAll.slice(0, PAGE_SIZE),
+          {
+            name: `Others (${byGroupAll.length - PAGE_SIZE} groups)`,
+            amount: byGroupAll
+              .slice(PAGE_SIZE)
+              .reduce((sum, x) => sum + x.amount, 0),
+          },
+        ]
+      : byGroupAll;
   const byClosingType = f?.byClosingType || []; // NEW: { name, amount }[]
   const byMonthYTD = f?.byMonthYTD || []; // NEW: { month, amount }[]  (YTD donuts)
   const byYear = f?.byYear || []; // NEW: { year, amount }[]
@@ -1067,11 +1074,6 @@ function PaymentsPane({ branchId, filters, onFiltersChange, instructors }) {
         <PeriodBadge label={f?.periodLabel || "All time"} />
         <RangeFilter filters={filters} onChange={onFiltersChange} instructors={instructors} />
         <Updating show={isFetching} />
-        <Pager
-          page={filters.page}
-          total={f?.byGroupTotal}
-          onPage={(page) => onFiltersChange({ page })}
-        />
       </div>
       <SecTitle>Payment statistics</SecTitle>
       <G cols={4}>

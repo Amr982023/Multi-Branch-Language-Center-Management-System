@@ -1197,6 +1197,25 @@ export default function Payments() {
     setPage(1);
   };
 
+  // Reset every filter (not the tab) back to its default: all languages / levels / groups /
+  // periods / statuses, and the current month + year.
+  const defaultMonth = new Date().getMonth();
+  const hasActiveFilters =
+    !!(langFilter || levelFilter || statusFilter || groupFilter || periodFilter) ||
+    monthFilter !== defaultMonth ||
+    yearFilter !== CURRENT_YEAR;
+
+  const resetAllFilters = () => {
+    setLangFilter("");
+    setLevelFilter("");
+    setStatusFilter("");
+    setGroupFilter("");
+    setPeriodFilter("");
+    setMonthFilter(defaultMonth);
+    setYearFilter(CURRENT_YEAR);
+    setPage(1);
+  };
+
   return (
     <div className="p-6">
       <PageHeader
@@ -1342,6 +1361,16 @@ export default function Payments() {
                 <option value="paid">Paid</option>
                 <option value="unpaid">Unpaid</option>
               </select>
+            )}
+            {hasActiveFilters && (
+              <Button
+                type="button"
+                variant="secondary"
+                icon={RotateCcw}
+                onClick={resetAllFilters}
+              >
+                Reset
+              </Button>
             )}
           </div>
         </div>

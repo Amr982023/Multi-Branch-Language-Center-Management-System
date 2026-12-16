@@ -23,6 +23,27 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 
+// The 12 shared system period labels, mirroring PeriodLabel.Defaults in
+// LinguaCore.Domain/Entities/PeriodLabel.cs (same fixed Ids, same order).
+// They are the same in every branch and the API refuses to rename or delete them,
+// so their rows are read-only here. Matched by Id, never by name.
+const SYSTEM_PERIOD_LABEL_IDS = new Set([
+  "20000005-0000-0000-0000-000000000001",
+  "20000005-0000-0000-0000-000000000002",
+  "20000005-0000-0000-0000-000000000003",
+  "20000005-0000-0000-0000-000000000004",
+  "20000005-0000-0000-0000-000000000005",
+  "20000005-0000-0000-0000-000000000006",
+  "20000005-0000-0000-0000-000000000007",
+  "20000005-0000-0000-0000-000000000008",
+  "20000005-0000-0000-0000-000000000009",
+  "20000005-0000-0000-0000-000000000010",
+  "20000005-0000-0000-0000-000000000011",
+  "20000005-0000-0000-0000-000000000012",
+]);
+const isSystemPeriodLabel = (id) =>
+  SYSTEM_PERIOD_LABEL_IDS.has(String(id).toLowerCase());
+
 // ── Permissions config ─────────────────────────────────────────────────────────
 // IMPORTANT: bit 31 (2147483648) must use a numeric literal, not 1 << 31,
 // because JS bitwise ops are 32-bit signed and would produce a negative number.
@@ -1295,18 +1316,29 @@ export default function Settings() {
         >
           <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
             Used on sessions and payments to categorize them by period. The 12
-            system labels (First Month to Twelfth Month) are listed first; add a
-            label when a group needs a period beyond them (e.g. June 27).
+            system labels (First Month to Twelfth Month) are listed first and
+            are shared by every branch, so they cannot be renamed or deleted;
+            add a label when a group needs a period beyond them (e.g. June 27).
           </p>
-          {periodLabels.data.map((pl) => (
-            <InlineRow
-              key={pl.id}
-              item={pl}
-              fields={[{ key: "name", label: "Label name" }]}
-              onSave={(id, data) => periodLabels.update.mutate({ id, data })}
-              onDelete={(id) => periodLabels.remove.mutate(id)}
-            />
-          ))}
+          {periodLabels.data.map((pl) =>
+            isSystemPeriodLabel(pl.id) ? (
+              // One of the 12 shared labels: name only, no edit / delete buttons.
+              <div
+                key={pl.id}
+                className="flex items-center py-2 px-3 text-sm text-gray-800 dark:text-gray-200"
+              >
+                {pl.name}
+              </div>
+            ) : (
+              <InlineRow
+                key={pl.id}
+                item={pl}
+                fields={[{ key: "name", label: "Label name" }]}
+                onSave={(id, data) => periodLabels.update.mutate({ id, data })}
+                onDelete={(id) => periodLabels.remove.mutate(id)}
+              />
+            ),
+          )}
           {periodLabels.data.length === 0 && (
             <p className="text-sm text-gray-400 dark:text-gray-500 text-center py-4">
               No period labels found

@@ -495,30 +495,48 @@ public class LookupService : ILookupService
 
     // ?? PERIOD LABEL ??????????????????????????????????????????????????????????
 
+    // The 12 system labels have fixed Ids (PeriodLabel.Defaults) and are shared by
+    // every branch. They are returned from Defaults itself, so a branch whose database
+    // does not own those rows still gets the same 12, and every branch sees the same
+    // names. A branch's own hand-made labels are added on top; another branch's custom
+    // labels are never returned.
+    private static readonly Guid[] SystemPeriodLabelIds =
+        PeriodLabel.Defaults.Select(d => d.Id).ToArray();
+
+    private const string SystemPeriodLabelLockedMessage =
+        "This is one of the 12 shared system period labels. It is the same in every branch, so it cannot be renamed or deleted. Add a new label instead.";
+
     public async Task<ApiResponse<IEnumerable<LookupResponse>>> GetPeriodLabelsAsync(Guid branchId)
     {
-        // The 12 fixed labels first, in month order; any legacy (hand-made) labels
-        // from before the labels were fixed follow, newest first, so old records
-        // that reference them still display correctly.
-        var labels = await _uow.Repository<PeriodLabel>()
+        // The 12 system labels come straight from Defaults by their fixed Ids, so every
+        // branch gets the same 12 with the same names - no row of its own required.
+        // On top of them: only THIS branch's own labels, newest first. Another branch's
+        // custom labels are never returned.
+        var rows = await _uow.Repository<PeriodLabel>()
             .FindAsync(pl => pl.BranchId == branchId);
 
-        var fixedNames = PeriodLabel.Defaults.Select(d => d.Name).ToList();
-        int FixedIndex(string name)
-        {
-            var i = fixedNames.FindIndex(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
-            return i < 0 ? int.MaxValue : i;
-        }
+        var result = PeriodLabel.Defaults
+            .Select(d => new LookupResponse(d.Id, d.Name))
+            .ToList();
 
-        return ApiResponse<IEnumerable<LookupResponse>>.Ok(
-            labels.OrderBy(p => FixedIndex(p.Name))
-                  .ThenByDescending(p => p.CreatedAt)
-                  .Select(pl => new LookupResponse(pl.Id, pl.Name)));
+        // A branch label that repeats a system name would show twice in the dropdown.
+        // The 12 are matched by Id above, so a name match is only ever a hand-made copy.
+        var systemNames = PeriodLabel.Defaults
+            .Select(d => d.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        result.AddRange(rows
+            .Where(r => !SystemPeriodLabelIds.Contains(r.Id))
+            .Where(r => !systemNames.Contains(r.Name))
+            .OrderByDescending(r => r.CreatedAt)
+            .Select(r => new LookupResponse(r.Id, r.Name)));
+
+        return ApiResponse<IEnumerable<LookupResponse>>.Ok(result);
     }
 
-    // Labels stay editable on purpose. The 12 system labels (PeriodLabel.Defaults)
-    // are seeded and are always listed first, but a group that runs past its twelfth
-    // period needs a label of its own, so create / update / delete stay available.
+    // Creating stays open (a new label belongs to the current branch), and a branch
+    // can still rename or delete its own labels. The 12 system labels are shared by
+    // every branch, so they are refused in update/delete below.
     public async Task<ApiResponse<LookupResponse>> CreatePeriodLabelAsync(CreatePeriodLabelRequest req)
     {
         var pl = new PeriodLabel { BranchId = req.BranchId, Name = req.Name, Description = req.Description };
@@ -529,6 +547,11 @@ public class LookupService : ILookupService
 
     public async Task<ApiResponse<LookupResponse>> UpdatePeriodLabelAsync(UpdatePeriodLabelRequest req)
     {
+        // The 12 system labels are shared by every branch now, so renaming one would
+        // change it for all of them. Creating a new label is the supported path.
+        if (SystemPeriodLabelIds.Contains(req.Id))
+            return ApiResponse<LookupResponse>.Fail(SystemPeriodLabelLockedMessage);
+
         var pl = (await _uow.Repository<PeriodLabel>().FindAsync(x => x.Id == req.Id)).FirstOrDefault();
         if (pl is null) return ApiResponse<LookupResponse>.Fail("Period label not found.");
 
@@ -540,6 +563,11 @@ public class LookupService : ILookupService
 
     public async Task<ApiResponse<bool>> DeletePeriodLabelAsync(Guid id)
     {
+        // Same reason as update: one branch must not be able to remove a label the
+        // other branches are using.
+        if (SystemPeriodLabelIds.Contains(id))
+            return ApiResponse<bool>.Fail(SystemPeriodLabelLockedMessage);
+
         var pl = (await _uow.Repository<PeriodLabel>().FindAsync(x => x.Id == id)).FirstOrDefault();
         if (pl is null) return ApiResponse<bool>.Fail("Period label not found.");
 

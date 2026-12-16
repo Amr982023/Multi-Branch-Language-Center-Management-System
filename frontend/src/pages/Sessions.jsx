@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useForm } from "react-hook-form";
+import { useForm, Controller } from "react-hook-form";
 import toast from "react-hot-toast";
 import {
   sessionsApi,
@@ -23,6 +23,7 @@ import {
   StatCard,
 } from "../components/ui";
 import WaButton from "../components/WaButton";
+import GroupCombobox from "../components/GroupCombobox";
 import {
   Plus,
   Eye,
@@ -159,6 +160,7 @@ function SessionForm({
     handleSubmit,
     watch,
     setValue,
+    control,
     formState: { errors },
   } = useForm({ defaultValues: initial });
 
@@ -396,19 +398,21 @@ function SessionForm({
       onSubmit={handleSubmit(handleValid, handleInvalid)}
       className="space-y-3"
     >
-      <Select
-        label="Group *"
-        error={errors.groupId?.message}
-        {...register("groupId", { required: "Please select a group" })}
-      >
-        <option value="">— Select Group —</option>
-        {groups.map((g) => (
-          <option key={g.id} value={String(g.id)}>
-            {g.name} ({g.languageName} {g.levelCode}) ·{" "}
-            {g.paymentStrategy || "MONTHLY"}
-          </option>
-        ))}
-      </Select>
+      <Controller
+        control={control}
+        name="groupId"
+        rules={{ required: "Please select a group" }}
+        render={({ field, fieldState }) => (
+          <GroupCombobox
+            label="Group *"
+            groups={groups}
+            value={field.value ?? ""}
+            onChange={field.onChange}
+            error={fieldState.error?.message}
+            showDateFilters
+          />
+        )}
+      />
 
       {selectedGroupId && (
         <Select

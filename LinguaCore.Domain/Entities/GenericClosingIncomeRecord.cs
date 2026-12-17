@@ -12,12 +12,18 @@ public class GenericClosingIncomeRecord : BaseEntity
     public Guid GenericClosingId { get; set; }
     public Guid PaymentId { get; set; }
 
+    /// <summary>The receipt this income row was built from. Null only on rows created before receipts existed.</summary>
+    public Guid? ReceiptId { get; set; }
+
     // Snapshot values (copied at closing creation time for audit trail)
     public Guid GroupId { get; set; }
     public Guid StudentId { get; set; }
     public Guid PeriodLabelId { get; set; }
     public decimal AmountPaid { get; set; }
     public DateTime PaymentDate { get; set; }
+
+    /// <summary>The receipt's collection date — the recognition date for this income.</summary>
+    public DateTime CollectedAt { get; set; }
 
     // Navigation
     public GenericClosing GenericClosing { get; set; } = null!;

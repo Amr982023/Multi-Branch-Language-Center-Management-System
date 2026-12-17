@@ -2,6 +2,7 @@ using LinguaCore.Application.DTOs.Request;
 using LinguaCore.Application.DTOs.Request.Filters;
 using LinguaCore.Application.DTOs.Response;
 using LinguaCore.Application.Interfaces.Services;
+using LinguaCore.Application.Services.Money;
 using LinguaCore.Domain.Entities;
 using LinguaCore.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -49,20 +50,31 @@ public class ClosingService : IClosingService
     }
     private static void RecalculateCenterTotals(GenericClosing closing)
     {
-        var grandGross = closing.InstructorRows.Sum(ir => ir.TotalGross);
         var grandCommissions = closing.InstructorRows.Sum(ir => ir.TotalCommission);
         var centerDeductions = closing.CenterDeductions.Sum(d => d.Amount);
         var totalRefunded = closing.RefundSnapshots.Sum(r => r.RefundAmount);
         var totalBonuses = closing.InstructorRows.Sum(ir => ir.TotalBonus);
         var totalSalaryDeductions = closing.InstructorRows.Sum(ir => ir.TotalSalaryDeductions);
 
+        // Income is what was actually collected (receipts), never the gross that
+        // happened to be distributed across sessions so far.
+        closing.TotalIncomeReceived = closing.IncomeRecords.Sum(r => r.AmountPaid);
         closing.TotalCenterDeductions = centerDeductions;
         closing.TotalRefunded = totalRefunded;
         closing.TotalInstructorBonuses = totalBonuses;
         closing.TotalInstructorSalaryDeductions = totalSalaryDeductions;
+
+        // Center Net Earned is measured against money received, not against the part of
+        // it that has already been spread over sessions.
+        //
+        // The old formula subtracted the FULL refund from the DISTRIBUTED gross. On a
+        // part-finished period that turns a profit into a loss: collect 2,400, hold 4 of
+        // 8 sessions, refund 1,200 → old answer 1,200 − 600 − 1,200 = −600, while the
+        // centre actually kept 2,400 − 600 − 1,200 = +600.
+        //
         // Bonuses leave the center (on top of commission); salary deductions
         // are withheld from instructors and stay with the center.
-        closing.CenterNetEarned = grandGross - grandCommissions - centerDeductions
+        closing.CenterNetEarned = closing.TotalIncomeReceived - grandCommissions - centerDeductions
             - totalRefunded - totalBonuses + totalSalaryDeductions;
     }
 
@@ -149,31 +161,37 @@ public class ClosingService : IClosingService
             return Fail<GenericClosingResponse>(
                 "A closing for this branch already covers the requested period. Periods must not overlap.");
 
-        // ── Layer 1 source: payments received within the closing window ───
-        // Keyed on PaymentDate — independent of whether sessions have happened.
-        // This captures income even when ProcessedSessionsCount = 0.
-        var incomePayments = await _uow.Payments.Query()
-            .Include(p => p.Enrollment).ThenInclude(e => e.Student).ThenInclude(s => s.Person)
-            .Include(p => p.Enrollment).ThenInclude(e => e.Group)
-            .Include(p => p.PeriodLabel)
-           .Where(p => p.PaymentDate >= req.PeriodStart &&
-            p.PaymentDate <= req.PeriodEnd &&
-            p.Enrollment.Group.BranchId == req.BranchId)
+        // ── Layer 1 source: money actually collected inside the closing window ──
+        // Read from Receipts, keyed on CollectedAt — not from Payment.PaymentDate.
+        //
+        // A payment row carries the date of the FIRST collection. When a student paid
+        // half up front and settled the rest through Settle Balance, the code used to
+        // bump AmountPaid on the original row and leave its date alone, so the balance
+        // was filed under the old month and, once that month was confirmed, appeared in
+        // no closing at all. Receipts carry their own date, so it lands where it arrived.
+        var incomeReceipts = await _uow.Repository<Receipt>().Query()
+            .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Student).ThenInclude(s => s.Person)
+            .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
+            .Include(r => r.Payment).ThenInclude(p => p.PeriodLabel)
+            .Where(r => r.Amount > 0 &&
+                        r.CollectedAt >= req.PeriodStart &&
+                        r.CollectedAt <= req.PeriodEnd &&
+                        r.BranchId == req.BranchId)
             .ToListAsync();
 
-        // ── Layer 2 source: ledger entries created within the closing window
-        // Keyed on CommissionLedger.CreatedAt — commission is earned when
-        // the session happens, which is when the ledger entry is created.
+        // ── Layer 2 source: ledger entries recognised within the closing window
+        // Keyed on RecognizedAt — the same recognition date the income side uses, so
+        // income and commission in one closing describe the same money.
         var allLedgers = await _uow.CommissionLedgers.Query()
             .Include(l => l.Payment)
             .Include(l => l.Session)
-           .Where(l => l.CreatedAt >= req.PeriodStart &&
-            l.CreatedAt <= req.PeriodEnd &&
+           .Where(l => l.RecognizedAt >= req.PeriodStart &&
+            l.RecognizedAt <= req.PeriodEnd &&
             l.Group.BranchId == req.BranchId)
             .ToListAsync();
 
         // A closing with no income AND no ledger entries is empty — reject.
-        if (!incomePayments.Any() && !allLedgers.Any())
+        if (!incomeReceipts.Any() && !allLedgers.Any())
             return Fail<GenericClosingResponse>(
                 "No payments received and no commission ledger entries found for the specified period. Nothing to close.");
 
@@ -194,25 +212,24 @@ public class ClosingService : IClosingService
             await _uow.SaveChangesAsync(); // flush to get closing.Id
 
             // ── Layer 1: Income records ───────────────────────────────────
-            // One record per payment received in this period.
-            // Snapshot student name, group, period label, amount, date.
-            if (incomePayments.Any())
+            // One record per receipt collected in this period.
+            if (incomeReceipts.Any())
             {
-                var incomeRecords = incomePayments.Select(p => new GenericClosingIncomeRecord
+                var incomeRecords = incomeReceipts.Select(r => new GenericClosingIncomeRecord
                 {
                     GenericClosingId = closing.Id,
-                    PaymentId = p.Id,
-                    GroupId = p.Enrollment.GroupId,
-                    StudentId = p.Enrollment.StudentId,
-                    PeriodLabelId = p.PeriodLabelId,
-                    AmountPaid = p.AmountPaid,
-                    PaymentDate = p.PaymentDate,
+                    PaymentId = r.PaymentId,
+                    ReceiptId = r.Id,
+                    GroupId = r.GroupId,
+                    StudentId = r.StudentId,
+                    PeriodLabelId = r.Payment.PeriodLabelId,
+                    AmountPaid = r.Amount,
+                    PaymentDate = r.CollectedAt,
+                    CollectedAt = r.CollectedAt,
                 }).ToList();
 
                 await _uow.Repository<GenericClosingIncomeRecord>().AddRangeAsync(incomeRecords);
                 await _uow.SaveChangesAsync();
-
-                closing.TotalIncomeReceived = incomeRecords.Sum(r => r.AmountPaid);
             }
 
             // ── Layer 2: Commission distributed (instructor rows + details)
@@ -386,7 +403,310 @@ public class ClosingService : IClosingService
             return Fail<GenericClosingResponse>($"Closing creation failed: {ex.Message}");
         }
     }
+    // ── Snapshot refresh (confirm + correction) ──────────────────────────────
 
+    /// <summary>
+    /// Re-reads every money layer for this closing's window and brings the stored
+    /// snapshots in line with what the database actually holds.
+    ///
+    /// Used in two places:
+    ///   * Confirm — a DRAFT can sit for days while payments, refunds, deductions and
+    ///     sessions keep landing. Confirming used to freeze whatever was captured when
+    ///     the draft was created; now it re-reads first, so the locked numbers are the
+    ///     numbers as of the moment it was locked.
+    ///   * Correction — a CONFIRMED/PAID closing can be re-synced after the fact,
+    ///     with a reason recorded on the header.
+    ///
+    /// Only differences are written: rows that no longer belong are removed, missing
+    /// rows are added, changed amounts are updated. Existing rows keep their Ids so
+    /// anything already pointing at them stays valid.
+    /// </summary>
+    private async Task RefreshSnapshotLayersAsync(GenericClosing closing)
+    {
+        var start = closing.PeriodStart;
+        var end = closing.PeriodEnd;
+        var branchId = closing.BranchId;
+
+        // ── Layer 1: income, from receipts collected in the window ────────────
+        var receipts = await _uow.Repository<Receipt>().Query()
+            .Where(r => r.Amount > 0 &&
+                        r.CollectedAt >= start &&
+                        r.CollectedAt <= end &&
+                        r.BranchId == branchId)
+            .Select(r => new
+            {
+                r.Id,
+                r.PaymentId,
+                r.GroupId,
+                r.StudentId,
+                r.Amount,
+                r.CollectedAt,
+                PeriodLabelId = r.Payment.PeriodLabelId,
+            })
+            .ToListAsync();
+
+        var incomeRepo = _uow.Repository<GenericClosingIncomeRecord>();
+        var receiptIds = receipts.Select(r => r.Id).ToHashSet();
+
+        foreach (var existing in closing.IncomeRecords.ToList())
+        {
+            if (existing.ReceiptId is null || !receiptIds.Contains(existing.ReceiptId.Value))
+            {
+                incomeRepo.Remove(existing);
+                closing.IncomeRecords.Remove(existing);
+            }
+        }
+
+        var incomeByReceipt = closing.IncomeRecords
+            .Where(r => r.ReceiptId.HasValue)
+            .ToDictionary(r => r.ReceiptId!.Value);
+
+        foreach (var r in receipts)
+        {
+            if (incomeByReceipt.TryGetValue(r.Id, out var row))
+            {
+                if (row.AmountPaid != r.Amount || row.CollectedAt != r.CollectedAt)
+                {
+                    row.AmountPaid = r.Amount;
+                    row.PaymentDate = r.CollectedAt;
+                    row.CollectedAt = r.CollectedAt;
+                    incomeRepo.Update(row);
+                }
+                continue;
+            }
+
+            var added = new GenericClosingIncomeRecord
+            {
+                GenericClosingId = closing.Id,
+                PaymentId = r.PaymentId,
+                ReceiptId = r.Id,
+                GroupId = r.GroupId,
+                StudentId = r.StudentId,
+                PeriodLabelId = r.PeriodLabelId,
+                AmountPaid = r.Amount,
+                PaymentDate = r.CollectedAt,
+                CollectedAt = r.CollectedAt,
+            };
+            closing.IncomeRecords.Add(added);
+            await incomeRepo.AddAsync(added);
+        }
+
+        // ── Layer 2: commission, from ledger rows recognised in the window ────
+        var ledgers = await _uow.CommissionLedgers.Query()
+            .Include(l => l.Payment)
+            .Where(l => l.RecognizedAt >= start &&
+                        l.RecognizedAt <= end &&
+                        l.Group.BranchId == branchId)
+            .ToListAsync();
+
+        var detailRepo = _uow.Repository<GenericClosingDetail>();
+        var existingDetails = closing.InstructorRows.SelectMany(ir => ir.Details).ToList();
+        var ledgerIds = ledgers.Select(l => l.Id).ToHashSet();
+
+        foreach (var stale in existingDetails.Where(d => !ledgerIds.Contains(d.CommissionLedgerId)))
+        {
+            detailRepo.Remove(stale);
+            closing.InstructorRows.FirstOrDefault(ir => ir.Details.Contains(stale))?.Details.Remove(stale);
+        }
+
+        var detailByLedger = closing.InstructorRows
+            .SelectMany(ir => ir.Details)
+            .Select(d => d.CommissionLedgerId)
+            .ToHashSet();
+
+        foreach (var instructorGroup in ledgers.GroupBy(l => l.InstructorId))
+        {
+            var instructorRow = closing.InstructorRows.FirstOrDefault(ir => ir.InstructorId == instructorGroup.Key);
+            if (instructorRow is null)
+            {
+                instructorRow = new GenericClosingInstructor
+                {
+                    GenericClosingId = closing.Id,
+                    InstructorId = instructorGroup.Key,
+                };
+                closing.InstructorRows.Add(instructorRow);
+                await _uow.Repository<GenericClosingInstructor>().AddAsync(instructorRow);
+                await _uow.SaveChangesAsync(); // flush to get the row Id
+            }
+
+            foreach (var ledger in instructorGroup.Where(l => !detailByLedger.Contains(l.Id)))
+            {
+                var detail = new GenericClosingDetail
+                {
+                    GenericClosingInstructorId = instructorRow.Id,
+                    CommissionLedgerId = ledger.Id,
+                    GroupId = ledger.GroupId,
+                    PaymentId = ledger.PaymentId,
+                    SessionId = ledger.SessionId,
+                    GrossPayment = ledger.GrossPayment,
+                    CommissionAmount = ledger.CommissionAmount,
+                    IsAdjustment = ledger.IsAdjustment,
+                    IsFromPreviousPeriod = ledger.Payment is not null && ledger.Payment.PaymentDate < start,
+                };
+                instructorRow.Details.Add(detail);
+                await detailRepo.AddAsync(detail);
+            }
+        }
+
+        foreach (var instructorRow in closing.InstructorRows.ToList())
+        {
+            var details = instructorRow.Details.ToList();
+
+            if (details.Count == 0)
+            {
+                _uow.Repository<GenericClosingInstructor>().Remove(instructorRow);
+                closing.InstructorRows.Remove(instructorRow);
+                continue;
+            }
+
+            instructorRow.TotalGross = details.Where(d => !d.IsAdjustment).Sum(d => d.GrossPayment);
+            instructorRow.TotalCommission = details.Where(d => !d.IsAdjustment).Sum(d => d.CommissionAmount);
+            instructorRow.TotalDeductions = Math.Abs(details.Where(d => d.IsAdjustment).Sum(d => d.CommissionAmount));
+
+            await RecalculateInstructorRowAsync(instructorRow);
+            _uow.Repository<GenericClosingInstructor>().Update(instructorRow);
+        }
+
+        // ── Layer 3: outstanding commission obligations ───────────────────────
+        var outstanding = await _uow.Payments.Query()
+            .Include(p => p.Enrollment).ThenInclude(e => e.Group)
+            .Include(p => p.PeriodLabel)
+            .Where(p => p.PaymentDate <= end &&
+                        !p.CommissionDistributionCompleted &&
+                        p.Enrollment.Group.BranchId == branchId)
+            .ToListAsync();
+
+        var partialRepo = _uow.Repository<GenericClosingPartialPayment>();
+        var outstandingIds = outstanding.Select(p => p.Id).ToHashSet();
+
+        foreach (var stale in closing.PartialPayments.Where(p => !outstandingIds.Contains(p.PaymentId)).ToList())
+        {
+            partialRepo.Remove(stale);
+            closing.PartialPayments.Remove(stale);
+        }
+
+        var partialByPayment = closing.PartialPayments.ToDictionary(p => p.PaymentId);
+
+        foreach (var payment in outstanding)
+        {
+            var groupPeriod = await _uow.GroupPeriods.GetAsync(payment.Enrollment.GroupId, payment.PeriodLabelId);
+            var expectedSessions = CommissionMath.ResolveExpectedSessions(
+                payment.ExpectedSessionsCountAtPayment,
+                groupPeriod?.ExpectedSessionsCount ?? payment.Enrollment.Group?.SessionsPerMonth ?? 0);
+
+            if (partialByPayment.TryGetValue(payment.Id, out var row))
+            {
+                row.ProcessedSessionsCount = payment.ProcessedSessionsCount;
+                row.ExpectedSessionsCount = expectedSessions;
+                row.AmountPaid = payment.AmountPaid;
+                partialRepo.Update(row);
+                continue;
+            }
+
+            var added = new GenericClosingPartialPayment
+            {
+                GenericClosingId = closing.Id,
+                PaymentId = payment.Id,
+                GroupId = payment.Enrollment.GroupId,
+                PeriodLabelId = payment.PeriodLabelId,
+                ProcessedSessionsCount = payment.ProcessedSessionsCount,
+                ExpectedSessionsCount = expectedSessions,
+                AmountPaid = payment.AmountPaid,
+            };
+            closing.PartialPayments.Add(added);
+            await partialRepo.AddAsync(added);
+        }
+
+        // ── Layer 4: refunds issued in the window ─────────────────────────────
+        var refunds = await _uow.Repository<RefundRecord>().Query()
+            .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
+            .Where(r => r.RefundDate >= start &&
+                        r.RefundDate <= end &&
+                        r.Payment.Enrollment.Group.BranchId == branchId)
+            .ToListAsync();
+
+        var refundRepo = _uow.Repository<GenericClosingRefundSnapshot>();
+        var refundIds = refunds.Select(r => r.Id).ToHashSet();
+
+        foreach (var stale in closing.RefundSnapshots.Where(r => !refundIds.Contains(r.RefundRecordId)).ToList())
+        {
+            refundRepo.Remove(stale);
+            closing.RefundSnapshots.Remove(stale);
+        }
+
+        var snapshotByRefund = closing.RefundSnapshots.ToDictionary(r => r.RefundRecordId);
+
+        foreach (var refund in refunds)
+        {
+            if (snapshotByRefund.ContainsKey(refund.Id)) continue;
+
+            var added = new GenericClosingRefundSnapshot
+            {
+                GenericClosingId = closing.Id,
+                RefundRecordId = refund.Id,
+                StudentId = refund.StudentId,
+                GroupId = refund.Payment.Enrollment.GroupId,
+                SessionsAttended = refund.SessionsAttended,
+                SessionsTotal = refund.SessionsTotal,
+                AmountPaid = refund.AmountPaid,
+                RefundAmount = refund.RefundAmount,
+                RefundDate = refund.RefundDate,
+            };
+            closing.RefundSnapshots.Add(added);
+            await refundRepo.AddAsync(added);
+        }
+
+        // ── Center deductions in the window ───────────────────────────────────
+        var deductions = (await _uow.Repository<CenterDeduction>().FindAsync(d =>
+                d.BranchId == branchId &&
+                d.DeductionDate >= start &&
+                d.DeductionDate <= end))
+            .ToList();
+
+        var deductionRepo = _uow.Repository<GenericClosingCenterDeduction>();
+        var deductionIds = deductions.Select(d => d.Id).ToHashSet();
+
+        foreach (var stale in closing.CenterDeductions
+                     .Where(d => d.CenterDeductionId.HasValue && !deductionIds.Contains(d.CenterDeductionId.Value))
+                     .ToList())
+        {
+            deductionRepo.Remove(stale);
+            closing.CenterDeductions.Remove(stale);
+        }
+
+        var snapshotByDeduction = closing.CenterDeductions
+            .Where(d => d.CenterDeductionId.HasValue)
+            .ToDictionary(d => d.CenterDeductionId!.Value);
+
+        foreach (var deduction in deductions)
+        {
+            if (snapshotByDeduction.TryGetValue(deduction.Id, out var row))
+            {
+                if (row.Amount != deduction.Amount || row.Name != deduction.Name)
+                {
+                    row.Amount = deduction.Amount;
+                    row.Name = deduction.Name;
+                    deductionRepo.Update(row);
+                }
+                continue;
+            }
+
+            var added = new GenericClosingCenterDeduction
+            {
+                GenericClosingId = closing.Id,
+                CenterDeductionId = deduction.Id,
+                Name = deduction.Name,
+                Amount = deduction.Amount,
+                DeductionDate = deduction.DeductionDate,
+            };
+            closing.CenterDeductions.Add(added);
+            await deductionRepo.AddAsync(added);
+        }
+
+        RecalculateCenterTotals(closing);
+        _uow.GenericClosings.Update(closing);
+        await _uow.SaveChangesAsync();
+    }
     // ── Delete ────────────────────────────────────────────────────────────
 
     public async Task<ApiResponse<bool>> DeleteClosingAsync(Guid closingId)
@@ -480,6 +800,11 @@ public class ClosingService : IClosingService
         await _uow.BeginTransactionAsync();
         try
         {
+            // Re-read the money before locking the period. A draft can sit for days
+            // while payments, refunds, deductions and sessions keep landing; confirming
+            // used to freeze whatever happened to be captured when the draft was made.
+            await RefreshSnapshotLayersAsync(closing);
+
             closing.Status = "CONFIRMED";
             closing.ConfirmedBy = req.ConfirmedBy;
             closing.ConfirmedAt = DateTime.UtcNow;
@@ -493,6 +818,52 @@ public class ClosingService : IClosingService
         {
             await _uow.RollbackTransactionAsync();
             return Fail<GenericClosingResponse>($"Confirm failed: {ex.Message}");
+        }
+    }
+
+    // ── Correct (after confirm) ───────────────────────────────────────────
+
+    /// <summary>
+    /// Re-syncs a CONFIRMED or PAID closing against the current data, recording who
+    /// corrected it, when, and why on the header.
+    ///
+    /// Confirming locks the period against silent edits, which is right — but it also
+    /// left no way to fix a closing after a late payment or a refund landed in it.
+    /// A correction is explicit and auditable: the numbers are re-read, the reason is
+    /// stored, and the correction count goes up.
+    /// </summary>
+    public async Task<ApiResponse<GenericClosingResponse>> CorrectClosingAsync(
+        CorrectGenericClosingRequest req)
+    {
+        if (string.IsNullOrWhiteSpace(req.Reason))
+            return Fail<GenericClosingResponse>("A reason is required to correct a closing.");
+
+        var closing = await _uow.GenericClosings.GetWithDetailsAsync(req.ClosingId);
+        if (closing is null) return Fail<GenericClosingResponse>("Closing not found.");
+        if (closing.Status == "DRAFT")
+            return Fail<GenericClosingResponse>(
+                "This closing is still DRAFT — edit it or confirm it instead of correcting it.");
+
+        await _uow.BeginTransactionAsync();
+        try
+        {
+            await RefreshSnapshotLayersAsync(closing);
+
+            closing.CorrectionCount += 1;
+            closing.LastCorrectedAt = DateTime.UtcNow;
+            closing.LastCorrectionReason = req.Reason.Trim();
+            _uow.GenericClosings.Update(closing);
+            await _uow.SaveChangesAsync();
+            await _uow.CommitTransactionAsync();
+
+            var fresh = await _uow.GenericClosings.GetWithDetailsAsync(closing.Id);
+            await EnsureInstructorAdjustmentsLoadedAsync(fresh!);
+            return Ok(MapToResponse(fresh!));
+        }
+        catch (Exception ex)
+        {
+            await _uow.RollbackTransactionAsync();
+            return Fail<GenericClosingResponse>($"Correction failed: {ex.Message}");
         }
     }
 

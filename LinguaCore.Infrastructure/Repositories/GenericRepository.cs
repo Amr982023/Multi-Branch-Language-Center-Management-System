@@ -79,9 +79,10 @@ public class GenericRepository<T> : IGenericRepository<T> where T : BaseEntity
     public IQueryable<T> Query()
         => _dbSet.AsQueryable();
 
-    public async Task DeleteAsync(T entity)
+    public Task DeleteAsync(T entity)
     {
         _context.Set<T>().Remove(entity);
         // SaveChanges is called by UnitOfWork, not here
+        return Task.CompletedTask;
     }
 }

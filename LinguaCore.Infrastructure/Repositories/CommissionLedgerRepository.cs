@@ -15,9 +15,9 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
             .Include(c => c.Group)
             .Include(c => c.Payment)
             .Where(c => c.InstructorId == instructorId
-                     && (from == null || c.CreatedAt >= from)
-                     && (to == null || c.CreatedAt <= to))
-            .OrderByDescending(c => c.CreatedAt)
+                     && (from == null || c.RecognizedAt >= from)
+                     && (to == null || c.RecognizedAt <= to))
+            .OrderByDescending(c => c.RecognizedAt)
             .ToListAsync();
 
     public async Task<IEnumerable<CommissionLedger>> GetByGroupAsync(Guid groupId)
@@ -32,7 +32,7 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
     public async Task<decimal> GetTotalCommissionAsync(Guid instructorId, DateTime from, DateTime to)
         => await _dbSet
             .Where(c => c.InstructorId == instructorId
-                     && c.CreatedAt >= from && c.CreatedAt <= to)
+                     && c.RecognizedAt >= from && c.RecognizedAt <= to)
             .SumAsync(c => c.CommissionAmount - (c.IsAdjustment ? c.CommissionAmount * 2 : 0));
 
     public async Task<IEnumerable<CommissionLedger>> GetBySessionAsync(Guid sessionId)
@@ -47,8 +47,8 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
     {
         // Read-only list: PaymentService maps it straight to DTOs.
         var query = _dbSet.AsNoTracking().Where(c => c.InstructorId == instructorId
-                                    && (from == null || c.CreatedAt >= from)
-                                    && (to == null || c.CreatedAt <= to));
+                                    && (from == null || c.RecognizedAt >= from)
+                                    && (to == null || c.RecognizedAt <= to));
 
         // Count against the filtered query BEFORE Include/Skip/Take - cheaper,
         // and avoids the Group/Payment joins inflating the row count. Same
@@ -60,7 +60,7 @@ public class CommissionLedgerRepository : GenericRepository<CommissionLedger>, I
             .Include(c => c.Instructor).ThenInclude(i => i.Person)
             .Include(c => c.Group)
             .Include(c => c.Payment)
-            .OrderByDescending(c => c.CreatedAt)
+            .OrderByDescending(c => c.RecognizedAt)
             .ThenByDescending(c => c.Id)
                      .Skip((page - 1) * pageSize)
                         .Take(pageSize)

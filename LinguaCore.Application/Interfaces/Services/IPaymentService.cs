@@ -6,7 +6,7 @@ using LinguaCore.Domain.Common;
 public interface IPaymentService
 {
     Task<ApiResponse<IEnumerable<PaymentDebtResponse>>> GetDebtsByBranchAsync(
-        Guid branchId, DateTime? from = null, DateTime? to = null);
+        Guid? branchId, DateTime? from = null, DateTime? to = null);
     Task<ApiResponse<PaymentResponse>> SettleBalanceAsync(SettleOutstandingBalanceRequest req);
     Task<ApiResponse<PaymentResponse>> CreateAsync(CreatePaymentRequest req, Guid recordedBy);
     Task<ApiResponse<IEnumerable<PaymentResponse>>> GetByEnrollmentAsync(Guid enrollmentId);
@@ -26,4 +26,12 @@ public interface IPaymentService
     // New: offset-paginated instructor commission history
     Task<ApiResponse<PagedResults<CommissionLedgerResponse>>> GetCommissionByInstructorPagedAsync(
         CommissionLedgerFilterRequest req);
+
+    /// <summary>
+    /// Manual commission correction: posts a reversing (or additional) adjustment row
+    /// against a payment, with a reason. Pass a positive gross to take commission away,
+    /// a negative gross to add it back.
+    /// </summary>
+    Task<ApiResponse<CommissionAdjustmentResponse>> AdjustCommissionAsync(
+        AdjustCommissionRequest req, Guid recordedBy);
 }

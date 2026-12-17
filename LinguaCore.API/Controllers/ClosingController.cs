@@ -54,6 +54,18 @@ public class ClosingController : ControllerBase
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
+    /// <summary>
+    /// Re-syncs a CONFIRMED or PAID closing against current data and records the reason.
+    /// This is the supported way to fix a locked closing; direct edits stay blocked.
+    /// </summary>
+    [HttpPost("correct")]
+    [Authorize(Policy = PermissionPolicies.ClosingsWrite)]
+    public async Task<IActionResult> Correct([FromBody] CorrectGenericClosingRequest req)
+    {
+        var result = await _service.CorrectClosingAsync(req);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
     [HttpGet("{id:guid}")]
     [Authorize(Policy = PermissionPolicies.ClosingsRead)]
     public async Task<IActionResult> GetDetails(Guid id)

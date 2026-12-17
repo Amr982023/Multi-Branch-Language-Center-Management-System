@@ -123,7 +123,7 @@ public class WaitingListService : IWaitingListService
             Address: req.Address,
             Email: entry.Email,
             BranchId: entry.BranchId,
-            AttendanceMode: req.AttendanceMode,
+            AttendanceMode: req.AttendanceMode ?? "OFFLINE",
             GoalId: req.GoalId,
             NestedGoalId: req.NestedGoalId,
             Notes: entry.Notes);

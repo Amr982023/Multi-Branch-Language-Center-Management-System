@@ -21,6 +21,9 @@ public class GroupPeriodController : ControllerBase
     [Authorize(Policy = PermissionPolicies.GroupsWrite)]
     public async Task<IActionResult> Upsert([FromBody] UpsertGroupPeriodRequest req)
     {
+        if (req.ExpectedSessionsCount <= 0)
+            return BadRequest(new { message = "Expected session count must be at least 1." });
+
         var gp = await _uow.GroupPeriods.GetAsync(req.GroupId, req.PeriodLabelId);
         if (gp is null)
         {
@@ -34,6 +37,21 @@ public class GroupPeriodController : ControllerBase
         }
         else
         {
+            // Once money has been taken for this group+period, the session count it was
+            // split over is frozen on the payment rows. Changing it here afterwards used
+            // to re-split money that had already been collected (and could push the
+            // processed count above the expected count, silently closing the period).
+            var paymentsTaken = await _uow.Payments.AnyAsync(p =>
+                p.Enrollment.GroupId == req.GroupId &&
+                p.PeriodLabelId == req.PeriodLabelId);
+
+            if (paymentsTaken && gp.ExpectedSessionsCount != req.ExpectedSessionsCount)
+                return BadRequest(new
+                {
+                    message = "This period already has payments recorded, so its expected session " +
+                              "count is locked. Correct the sessions individually instead."
+                });
+
             gp.ExpectedSessionsCount = req.ExpectedSessionsCount;
             _uow.GroupPeriods.Update(gp);
         }

@@ -55,6 +55,10 @@ public class DashboardController : ControllerBase
 
     [HttpGet("cash-drawer")]
     [Authorize(Policy = PermissionPolicies.DashboardRead)]
-    public async Task<IActionResult> GetCashDrawer(Guid? branchId)
-    => Ok(await _service.GetCashDrawerAsync(branchId));
+    public async Task<IActionResult> GetCashDrawer(
+        Guid? branchId,
+        [FromQuery] DateTime? from = null,
+        [FromQuery] DateTime? to = null,
+        [FromQuery] decimal? countedCash = null)
+    => Ok(await _service.GetCashDrawerAsync(branchId, from, to, countedCash));
 }

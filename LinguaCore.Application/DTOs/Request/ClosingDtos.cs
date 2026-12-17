@@ -57,6 +57,11 @@ public record ConfirmGenericClosingRequest(
 /// <summary>Transitions a CONFIRMED closing to PAID.</summary>
 public record MarkGenericClosingPaidRequest(Guid ClosingId);
 
+/// <summary>Re-syncs a CONFIRMED or PAID closing against current data, with a reason.</summary>
+public record CorrectGenericClosingRequest(
+    Guid ClosingId,
+    string Reason);
+
 public record CreateCenterDeductionRequest(
     Guid BranchId,
     string Name,

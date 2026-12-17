@@ -98,8 +98,8 @@ public class WaitingListRepository : GenericRepository<WaitingList>, IWaitingLis
 
         if (hasReservationFee.HasValue)
             query = hasReservationFee.Value
-                ? query.Where(w => w.ReservationFee != null && w.ReservationFee > 0)
-                : query.Where(w => w.ReservationFee == null || w.ReservationFee == 0);
+                ? query.Where(w => w.ReservationFee > 0)
+                : query.Where(w => w.ReservationFee == 0);
 
         return query;
     }

@@ -116,5 +116,30 @@ public record CashDrawerResponse(
     decimal CashInDrawer,
     decimal PendingCommissionNotYetClosed,
     int OutstandingPaymentsCount,
-    DateTime AsOf);
+    DateTime AsOf,
+    // Range-based drawer reconciliation
+    DateTime? RangeStart,
+    DateTime? RangeEnd,
+    decimal OpeningBalance,
+    decimal CollectedInRange,
+    decimal RefundedInRange,
+    decimal CenterDeductionsPaidInRange,
+    decimal InstructorPayoutsInRange,
+    decimal NetMovement,
+    decimal ExpectedClosingBalance,
+    decimal? CountedCash,
+    decimal? Variance,
+    IReadOnlyList<CashDrawerMethodLine> ByMethod,
+    // Owed but not yet paid out - never subtracted from the drawer
+    decimal AccruedCommission,
+    decimal AccruedBonuses,
+    decimal AccruedSalaryDeductions,
+    decimal TotalAccruedObligations);
+
+/// <summary>One row of the per-payment-method split shown beside the drawer total.</summary>
+public record CashDrawerMethodLine(
+    string MethodName,
+    decimal Collected,
+    decimal Refunded,
+    decimal Net);
 

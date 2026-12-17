@@ -21,6 +21,16 @@ public record SettleOutstandingBalanceRequest(
     decimal AdditionalAmount,
     string? Notes);
 
+/// <summary>
+/// A manual commission correction against one payment.
+/// <paramref name="GrossAmount"/> is the gross to take back — negative adds commission.
+/// </summary>
+public record AdjustCommissionRequest(
+    Guid PaymentId,
+    decimal GrossAmount,
+    string Reason,
+    Guid? SessionId = null);
+
 // ── Monthly closing requests REMOVED (Step 4) ────────────────────────────────
 // CreateMonthlyClosingRequest  → replaced by CreateGenericClosingRequest
 // ConfirmMonthlyClosingRequest → replaced by ConfirmGenericClosingRequest

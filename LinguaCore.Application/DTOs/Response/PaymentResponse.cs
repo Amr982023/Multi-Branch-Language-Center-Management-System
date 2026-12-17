@@ -62,7 +62,17 @@ public record PaymentDebtResponse(
     decimal Balance,
     DateTime? FirstSessionDate,
     int DaysSinceFirstSession,
-    bool IsOverdue);
+    bool IsOverdue,
+    DateTime? DueDate);
+
+/// <summary>Result of a manual commission correction.</summary>
+public record CommissionAdjustmentResponse(
+    Guid PaymentId,
+    Guid AdjustmentId,
+    decimal GrossAmount,
+    decimal CommissionAmount,
+    string Reason,
+    DateTime RecognizedAt);
 // Month-level totals that drive the Payments page stat cards and tab counts.
 // Computed server-side so the page never needs the full unpaginated lists.
 public record PaymentPeriodSummaryResponse(

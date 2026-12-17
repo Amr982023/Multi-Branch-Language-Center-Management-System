@@ -1,6 +1,7 @@
 using LinguaCore.Application.DTOs.Request;
 using LinguaCore.Application.DTOs.Response;
 using LinguaCore.Application.Interfaces.Services;
+using LinguaCore.Application.Services.Money;
 using LinguaCore.Domain.Entities;
 using LinguaCore.Domain.Interfaces;
 using Microsoft.AspNetCore.Http;
@@ -93,6 +94,26 @@ public class EnrollmentService : IEnrollmentService
         var enrollment = await _uow.Enrollments.GetByIdAsync(req.EnrollmentId);
         if (enrollment is null)
             return ApiResponse<EnrollmentResponse>.Fail("Enrollment not found.");
+
+        var target = await _uow.Repository<EnrollStatus>().GetByIdAsync(req.EnrollStatusId);
+        if (target is null)
+            return ApiResponse<EnrollmentResponse>.Fail("Unknown enrollment status.");
+
+        var current = await _uow.Repository<EnrollStatus>().GetByIdAsync(enrollment.EnrollStatusId);
+        var from = current?.Name;
+
+        // Status used to be written verbatim, so an EXITED_REFUNDED or CANCELLED
+        // enrollment could be flipped back to ACTIVE with no money and no refund trail
+        // behind it — and then start counting as an expected payer again.
+        if (!EnrollmentStatusTransitions.IsAllowed(from, target.Name))
+        {
+            var allowed = EnrollmentStatusTransitions.AllowedFrom(from);
+            return ApiResponse<EnrollmentResponse>.Fail(
+                allowed.Count == 0
+                    ? $"An enrollment with status '{from}' cannot change status."
+                    : $"Cannot move an enrollment from '{from}' to '{target.Name}'. " +
+                      $"Allowed from '{from}': {string.Join(", ", allowed)}.");
+        }
 
         enrollment.EnrollStatusId = req.EnrollStatusId;
         _uow.Enrollments.Update(enrollment);
@@ -216,11 +237,11 @@ public class EnrollmentService : IEnrollmentService
         var sessionsTotal = groupPeriod?.ExpectedSessionsCount ?? enrollment.Group?.SessionsPerMonth ?? 0;
 
         // 6. Calculate consumed sessions and refund amount.
-        //    "Consumed" = sessions actually created/held for this period so far
-        //    (regardless of attendance) — once a session is held it's considered
-        //    delivered/consumed, whether or not the student showed up.
-        //    If the period has no expected sessions configured (prepaid before
-        //    period starts / not yet set up) → full refund.
+        //    "Consumed" = sessions actually HELD for this period, not every session row
+        //    that happens to exist. Sessions for monthly groups are usually created
+        //    ahead of time, so counting rows made a period look fully consumed the
+        //    moment the month's schedule was entered — and refused a refund the student
+        //    was owed. A cancelled session was never held, so it does not count either.
         int consumedSessions = 0;
         decimal refundAmount;
 
@@ -231,11 +252,8 @@ public class EnrollmentService : IEnrollmentService
         }
         else
         {
-            var consumedSessionsList = await _uow.Sessions.FindAsync(s =>
-                s.GroupId == enrollment.GroupId &&
-                s.PeriodLabelId == latestPayment.PeriodLabelId &&
-                s.Status != "CANCELLED");
-            consumedSessions = consumedSessionsList.Count();
+            consumedSessions = await CountHeldSessionsAsync(
+                enrollment.GroupId, latestPayment.PeriodLabelId);
 
             // 7. Reject if the full period was already consumed
             if (consumedSessions >= sessionsTotal)
@@ -249,6 +267,10 @@ public class EnrollmentService : IEnrollmentService
         }
 
         // 8. Validate actual refund amount supplied by the user
+        if (req.ActualRefundAmount < 0)
+            return ApiResponse<RefundResponse>.Fail(
+                "Actual refund amount cannot be negative.");
+
         if (req.ActualRefundAmount > latestPayment.AmountPaid)
             return ApiResponse<RefundResponse>.Fail(
                 "Actual refund amount cannot exceed the original payment amount.");
@@ -279,6 +301,22 @@ public class EnrollmentService : IEnrollmentService
             RefundDate = DateTime.UtcNow,
         };
         await _uow.Repository<RefundRecord>().AddAsync(refund);
+
+        // 9b. The refund is money leaving the drawer: one negative receipt, dated today.
+        //     Income, the closing and the cash drawer all read receipts, so a refund
+        //     now shows up on the day it was paid out instead of only inside a snapshot.
+        latestPayment.Enrollment ??= enrollment;
+        if (req.ActualRefundAmount > 0)
+        {
+            await ReceiptWriter.RecordAsync(
+                _uow, latestPayment, -req.ActualRefundAmount, refund.RefundDate,
+                ReceiptKinds.Refund, processedBy,
+                refundRecordId: refund.Id, notes: req.AdjustmentReason);
+        }
+
+        // 9c. Commission already booked on the money being handed back comes off through
+        //     an adjustment row. The original ledger rows are never edited.
+        await ReverseRefundedCommissionAsync(latestPayment, req.ActualRefundAmount, processedBy);
 
         // 10. Block future commission distribution on the latest payment only
         latestPayment.IsCommissionDistributionBlocked = true;
@@ -345,11 +383,8 @@ public class EnrollmentService : IEnrollmentService
                 CalculatedRefundAmount: latestPayment.AmountPaid,
                 CanRefund: true));
 
-        var consumedSessionsList = await _uow.Sessions.FindAsync(s =>
-            s.GroupId == enrollment.GroupId &&
-            s.PeriodLabelId == latestPayment.PeriodLabelId &&
-            s.Status != "CANCELLED");
-        var consumedSessions = consumedSessionsList.Count();
+        var consumedSessions = await CountHeldSessionsAsync(
+            enrollment.GroupId, latestPayment.PeriodLabelId);
 
         var canRefund = consumedSessions < sessionsInPeriod;
         var remaining = sessionsInPeriod - consumedSessions;
@@ -370,6 +405,43 @@ public class EnrollmentService : IEnrollmentService
     }
 
     // ── Mapping ───────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Sessions actually held for a group+period. A session counts once it is
+    /// COMPLETED; a scheduled or cancelled one was never delivered, so it does not
+    /// consume any of the student's fee.
+    /// </summary>
+    private async Task<int> CountHeldSessionsAsync(Guid groupId, Guid periodLabelId)
+    {
+        var held = await _uow.Sessions.FindAsync(s =>
+            s.GroupId == groupId &&
+            s.PeriodLabelId == periodLabelId &&
+            s.Status == "COMPLETED");
+
+        return held.Count();
+    }
+
+    /// <summary>
+    /// Reverses commission on the refunded gross, never more than what is still booked.
+    /// </summary>
+    private async Task ReverseRefundedCommissionAsync(
+        Payment payment, decimal refundAmount, Guid recordedBy)
+    {
+        if (refundAmount <= 0) return;
+
+        var rows = (await _uow.CommissionLedgers
+            .FindAsync(l => l.PaymentId == payment.Id)).ToList();
+
+        var booked = rows.Where(l => !l.IsAdjustment).Sum(l => l.GrossPayment);
+        var alreadyAdjusted = rows.Where(l => l.IsAdjustment).Sum(l => l.GrossPayment);
+        var reversible = Math.Min(refundAmount, booked + alreadyAdjusted);
+
+        if (reversible <= 0) return;
+
+        await CommissionAdjustmentWriter.ReverseAsync(
+            _uow, payment, reversible,
+            CommissionAdjustmentWriter.ReasonRefund, recordedBy);
+    }
 
     private static EnrollmentResponse MapToResponse(Enrollment e) => new(
         e.Id,

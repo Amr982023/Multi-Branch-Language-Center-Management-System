@@ -44,6 +44,12 @@ public interface IClosingService
     /// <summary>Transitions CONFIRMED → PAID.</summary>
     Task<ApiResponse<GenericClosingResponse>> MarkClosingPaidAsync(MarkGenericClosingPaidRequest request);
 
+    /// <summary>
+    /// Re-syncs a CONFIRMED or PAID closing against current data and records the
+    /// reason on the header. The auditable route for fixing a locked closing.
+    /// </summary>
+    Task<ApiResponse<GenericClosingResponse>> CorrectClosingAsync(CorrectGenericClosingRequest request);
+
     /// <summary>Returns full closing with all instructor rows and per-payment details.</summary>
     Task<ApiResponse<GenericClosingResponse>> GetClosingDetailsAsync(Guid closingId);
 

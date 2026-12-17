@@ -91,6 +91,19 @@ public class CenterDeductionService : ICenterDeductionService
         if (req.Amount <= 0)
             return Fail<CenterDeductionResponse>("Amount must be greater than zero.");
 
+        // Once a deduction has been swept into a closing, its snapshot in that closing
+        // is the record the books were built from. Editing the master row afterwards
+        // silently desynced the two: the deductions page showed the new number while
+        // the closing, and every total derived from it, kept the old one.
+        // Deleting was already blocked for the same reason; editing was not.
+        var swept = await _uow.Repository<GenericClosingCenterDeduction>()
+            .AnyAsync(d => d.CenterDeductionId == req.Id);
+        if (swept)
+            return Fail<CenterDeductionResponse>(
+                "This deduction has already been included in a closing and can't be edited. " +
+                "If the closing is still DRAFT, delete and recreate the closing first; " +
+                "otherwise record the difference as a new deduction.");
+
         entity.Name = req.Name.Trim();
         entity.Amount = req.Amount;
         entity.DeductionDate = req.DeductionDate.ToUniversalTime();

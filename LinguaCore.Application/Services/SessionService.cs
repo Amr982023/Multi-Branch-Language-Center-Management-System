@@ -454,7 +454,9 @@ public class SessionService : ISessionService
             if (expectedSessionCount <= 0) expectedSessionCount = 1; // guard divide-by-zero
 
             var commissionPct = CommissionMath.ResolveCommissionPct(
-                payment.CommissionPct, groupCommissionPct);
+                payment.CommissionPct,
+                payment.ExpectedSessionsCountAtPayment,
+                groupCommissionPct);
 
             // Rounding: the final session absorbs the remainder so that
             // SUM(GrossPayment) == Payment.AmountPaid exactly.

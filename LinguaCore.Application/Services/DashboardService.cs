@@ -798,10 +798,18 @@ public class DashboardService : IDashboardService
         var totalCommissionAllTime = ledgers
             .Sum(l => l.IsAdjustment ? -Math.Abs(l.CommissionAmount) : l.CommissionAmount);
 
-        var totalBonusesAllTime = (await _uow.Repository<GenericClosingInstructorBonus>().GetAllAsync())
+        var allTimeClosingRowIds = (await _uow.Repository<GenericClosingInstructor>().Query()
+                .Where(ir => !branchId.HasValue || ir.GenericClosing.BranchId == branchId.Value)
+                .Select(ir => ir.Id)
+                .ToListAsync())
+            .ToHashSet();
+
+        var totalBonusesAllTime = (await _uow.Repository<GenericClosingInstructorBonus>()
+                .FindAsync(b => allTimeClosingRowIds.Contains(b.GenericClosingInstructorId)))
             .Sum(b => b.Amount);
 
-        var totalSalaryDeductionsAllTime = (await _uow.Repository<GenericClosingInstructorSalaryDeduction>().GetAllAsync())
+        var totalSalaryDeductionsAllTime = (await _uow.Repository<GenericClosingInstructorSalaryDeduction>()
+                .FindAsync(d => allTimeClosingRowIds.Contains(d.GenericClosingInstructorId)))
             .Sum(d => d.Amount);
 
         var cashInDrawerAllTime = totalIncomeAllTime - totalRefundsAllTime - totalDeductionsAllTime

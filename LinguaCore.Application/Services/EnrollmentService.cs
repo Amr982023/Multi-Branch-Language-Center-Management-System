@@ -311,7 +311,8 @@ public class EnrollmentService : IEnrollmentService
             await ReceiptWriter.RecordAsync(
                 _uow, latestPayment, -req.ActualRefundAmount, refund.RefundDate,
                 ReceiptKinds.Refund, processedBy,
-                refundRecordId: refund.Id, notes: req.AdjustmentReason);
+                refundRecordId: refund.Id, notes: req.AdjustmentReason,
+                paymentMethodId: req.PaymentMethodId);
         }
 
         // 9c. Commission already booked on the money being handed back comes off through

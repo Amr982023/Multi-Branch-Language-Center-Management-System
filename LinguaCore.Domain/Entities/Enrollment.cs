@@ -19,5 +19,4 @@ public class Enrollment : BaseEntity
     public Group Group { get; set; } = null!;
     public EnrollStatus EnrollStatus { get; set; } = null!;
     public ICollection<Payment> Payments { get; set; } = new List<Payment>();
-    public ICollection<RefundRecord> RefundRecords { get; set; } = new List<RefundRecord>();
 }

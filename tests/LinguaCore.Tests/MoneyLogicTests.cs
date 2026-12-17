@@ -374,6 +374,31 @@ public class MoneyLogicTests
         Assert.False(row.IsOverdue);
     }
 
+    // ── The configured overdue threshold is applied ───────────────────────────
+
+    [Fact]
+    public async Task A_payment_past_its_due_date_and_the_threshold_is_overdue()
+    {
+        using var world = new TestWorld().WithGroup();
+        // The seeded payment.overdue_days value is 6.
+        await world.TakePaymentAsync(1000m, amountDue: 2400m, dueDate: DateTime.UtcNow.AddDays(-10));
+
+        var row = Assert.Single((await world.Payments.GetDebtsByBranchAsync(world.BranchId)).Data!);
+
+        Assert.True(row.IsOverdue);
+    }
+
+    [Fact]
+    public async Task A_payment_past_its_due_date_but_inside_the_threshold_is_not_overdue()
+    {
+        using var world = new TestWorld().WithGroup();
+        await world.TakePaymentAsync(1000m, amountDue: 2400m, dueDate: DateTime.UtcNow.AddDays(-2));
+
+        var row = Assert.Single((await world.Payments.GetDebtsByBranchAsync(world.BranchId)).Data!);
+
+        Assert.False(row.IsOverdue);
+    }
+
     // ── Fallback rule when a payment has no due date of its own ───────────────
 
     [Fact]
@@ -475,8 +500,11 @@ public class MoneyLogicTests
     [Fact]
     public void A_frozen_percentage_wins_over_the_group_value()
     {
-        Assert.Equal(50m, CommissionMath.ResolveCommissionPct(50m, 20m));
-        Assert.Equal(20m, CommissionMath.ResolveCommissionPct(0m, 20m));
+        Assert.Equal(50m, CommissionMath.ResolveCommissionPct(50m, 8, 20m));
+        // Frozen at 0% is a real arrangement and must stay at 0%.
+        Assert.Equal(0m, CommissionMath.ResolveCommissionPct(0m, 8, 20m));
+        // A row taken before the split was frozen has no snapshot to trust.
+        Assert.Equal(20m, CommissionMath.ResolveCommissionPct(0m, 0, 20m));
         Assert.Equal(8, CommissionMath.ResolveExpectedSessions(8, 4));
         Assert.Equal(4, CommissionMath.ResolveExpectedSessions(0, 4));
     }

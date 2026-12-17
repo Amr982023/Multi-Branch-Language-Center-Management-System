@@ -26,7 +26,8 @@ public static class ReceiptWriter
         string kind,
         Guid recordedBy,
         Guid? refundRecordId = null,
-        string? notes = null)
+        string? notes = null,
+        Guid? paymentMethodId = null)
     {
         var enrollment = payment.Enrollment
             ?? throw new InvalidOperationException("Receipt needs the payment's enrollment loaded.");
@@ -38,7 +39,10 @@ public static class ReceiptWriter
             BranchId = enrollment.Group?.BranchId ?? Guid.Empty,
             StudentId = enrollment.StudentId,
             GroupId = enrollment.GroupId,
-            PaymentMethodId = payment.PaymentMethodId,
+            // A refund can be paid back through a different method than it arrived
+            // on, and the drawer's per-method split has to show where the money
+            // actually moved.
+            PaymentMethodId = paymentMethodId ?? payment.PaymentMethodId,
             RecordedBy = recordedBy == Guid.Empty ? payment.RecordedBy : recordedBy,
             Amount = amount,
             CollectedAt = AsUtc(collectedAt),
@@ -116,6 +120,7 @@ public static class CommissionAdjustmentWriter
 
         var pct = CommissionMath.ResolveCommissionPct(
             payment.CommissionPct,
+            payment.ExpectedSessionsCountAtPayment,
             enrollment.Group?.InstructorCommissionPct ?? 0m);
 
         var gross = -grossToReverse;

@@ -689,9 +689,14 @@ public class PaymentService : IPaymentService
         from = AsUtc(from);
         to = AsUtc(to);
 
-        // 1. Overdue is decided by DueDate (see the debt rows below). The old
-        //    "payment.overdue_days" setting is no longer part of the definition — it
-        //    made the same student overdue on different days in different screens.
+        // 1. Overdue threshold, read from Settings (payment.overdue_days, seeded as 6).
+        //    It is part of the one definition below: a payment is overdue once its due
+        //    date plus this many days has passed with money still owed.
+        var setting = await _uow.Repository<AppSetting>()
+            .FirstOrDefaultAsync(s => s.Key == "payment.overdue_days");
+        var overdueDays = int.TryParse(setting?.Value, out var configuredDays) && configuredDays >= 0
+            ? configuredDays
+            : 30;
 
         // 2. Load ALL data for this branch in bulk.
         //    A null branch means "every branch" (the dashboard's default view),
@@ -829,16 +834,17 @@ public class PaymentService : IPaymentService
 
                     var daysSince = (int)Math.Floor((DateTime.UtcNow - referenceDate).TotalDays);
 
-                    // One definition of overdue, driven by DueDate: the invoice is late
-                    // when its due date has passed and money is still outstanding.
-                    // The old rule compared the first session date against a configurable
-                    // "overdue days" window, so the Payments page, the dashboard and the
+                    // One definition of overdue, and it starts from the invoice:
+                    // late once the due date plus the configured grace days has passed
+                    // with money still outstanding. The old rule measured from the first
+                    // session date instead, so the Payments page, the dashboard and the
                     // debt list could each call the same student overdue on a different day.
                     var earliestDue = enrollmentPeriodPayments.Min(p => p.DueDate);
 
                     // A payment with no due date of its own falls back to the rule above.
                     var effectiveDue = earliestDue == default(DateTime) ? referenceDate : earliestDue;
-                    var isOverdue = effectiveDue < DateTime.UtcNow;
+                    var overdueFrom = effectiveDue.AddDays(overdueDays);
+                    var isOverdue = overdueFrom < DateTime.UtcNow;
 
                     handledDebtKeys.Add((enrollment.Id, periodLabelId));
 

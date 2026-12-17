@@ -13,42 +13,42 @@ public class MoneyLogicTests
     // ── Item 6: amount validation ─────────────────────────────────────────────
 
     [Fact]
-    public void Payment_rejects_a_paid_amount_above_the_amount_due()
+    public async Task Payment_rejects_a_paid_amount_above_the_amount_due()
     {
         using var world = new TestWorld().WithGroup();
 
-        var result = world.Payments.CreateAsync(
+        var result = await world.Payments.CreateAsync(
             new CreatePaymentRequest(world.EnrollmentId, world.PaymentMethodId, world.PeriodLabelId,
                 1000m, 1500m, DateTime.UtcNow, null),
-            world.UserId).GetAwaiter().GetResult();
+            world.UserId);
 
         Assert.False(result.Success);
         Assert.Contains("cannot exceed", result.Message);
     }
 
     [Fact]
-    public void Payment_rejects_a_negative_amount()
+    public async Task Payment_rejects_a_negative_amount()
     {
         using var world = new TestWorld().WithGroup();
 
-        var result = world.Payments.CreateAsync(
+        var result = await world.Payments.CreateAsync(
             new CreatePaymentRequest(world.EnrollmentId, world.PaymentMethodId, world.PeriodLabelId,
                 1000m, -50m, DateTime.UtcNow, null),
-            world.UserId).GetAwaiter().GetResult();
+            world.UserId);
 
         Assert.False(result.Success);
         Assert.Contains("negative", result.Message);
     }
 
     [Fact]
-    public void Payment_refuses_a_period_with_no_expected_session_count()
+    public async Task Payment_refuses_a_period_with_no_expected_session_count()
     {
         using var world = new TestWorld().WithGroup(sessionsPerMonth: 0, expectedSessions: 0);
 
-        var result = world.Payments.CreateAsync(
+        var result = await world.Payments.CreateAsync(
             new CreatePaymentRequest(world.EnrollmentId, world.PaymentMethodId, world.PeriodLabelId,
                 1000m, 1000m, DateTime.UtcNow, null),
-            world.UserId).GetAwaiter().GetResult();
+            world.UserId);
 
         Assert.False(result.Success);
         Assert.Contains("expected session count", result.Message);

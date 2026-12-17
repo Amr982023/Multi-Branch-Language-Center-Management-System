@@ -1,6 +1,6 @@
 namespace LinguaCore.Application.DTOs.Response;
 
-public record LookupResponse(Guid Id, string Name);
+public record LookupResponse(Guid Id, string Name, decimal? PassPercentage = null);
 public record LanguageResponse(Guid Id, string Name, IEnumerable<LookupResponse> Levels, DateTime ModifiedAt);
 public record GoalResponse(Guid Id, string Name, IEnumerable<LookupResponse> NestedGoals);
 public record BranchResponse(Guid Id, string Name, string? Address, DateTime ModifiedAt);

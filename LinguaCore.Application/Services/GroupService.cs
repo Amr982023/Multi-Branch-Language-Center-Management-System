@@ -197,6 +197,13 @@ public class GroupService : IGroupService
         if (hasSessions)
             return ApiResponse<bool>.Fail("Cannot delete this group because it has scheduled or past sessions.");
 
+        // Guard: block delete if exams exist. An exam holds results and certificates,
+        // and the foreign keys are Restrict, so this used to surface as a 500.
+        var hasExams = (await _uow.Repository<Exam>()
+            .FindAsync(e => e.GroupId == id)).Any();
+        if (hasExams)
+            return ApiResponse<bool>.Fail("Cannot delete this group because it has exams.");
+
         // Remove instructor history rows first (FK constraint)
         var histories = await _uow.Repository<GroupInstructorHistory>()
             .FindAsync(h => h.GroupId == id);

@@ -554,17 +554,27 @@ public class DashboardService : IDashboardService
         var examById = exams.ToDictionary(e => e.Id);
 
         var results = (await _uow.Repository<ExamResult>().FindAsync(
-                r => examIds.Contains(r.ExamId)))
+                r => examIds.Contains(r.ExamId) && !r.IsVoided))
             .ToList();
 
         var examsThisMonth = exams.Count;
 
-        double? avgPassRate = results.Count > 0
-            ? (double)results.Count(r => r.Passed) / results.Count
+        // One student counts once, and a retake never becomes a second student: the
+        // pass rate used to be passing rows over all rows, so a student who failed once
+        // and passed on the retake pushed the centre's reported rate down.
+        var perStudentPerExam = results
+            .GroupBy(r => new { r.StudentId, r.ExamId })
+            .Select(g => g.Any(r => r.Passed))
+            .ToList();
+
+        double? avgPassRate = perStudentPerExam.Count > 0
+            ? (double)perStudentPerExam.Count(passed => passed) / perStudentPerExam.Count
             : null;
 
-        var failedFinals = results.Count(r =>
-            !r.Passed && examById.TryGetValue(r.ExamId, out var ex) && ex.IsFinalExam);
+        var failedFinals = results
+            .Where(r => examById.TryGetValue(r.ExamId, out var ex) && ex.IsFinalExam)
+            .GroupBy(r => new { r.StudentId, r.ExamId })
+            .Count(g => !g.Any(r => r.Passed));
 
         var certificatesIssued = (await _uow.Certificates.GetByBranchAsync(branchId ?? Guid.Empty))
             .Count(c => c.IssuedAt >= from && c.IssuedAt <= to &&

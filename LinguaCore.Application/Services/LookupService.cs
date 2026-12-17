@@ -136,7 +136,8 @@ public class LookupService : ILookupService
     {
         var levels = await _uow.Repository<Level>().FindAsync(l => l.BranchId == branchId);
         return ApiResponse<IEnumerable<LookupResponse>>.Ok(
-            levels.OrderBy(l => l.DisplayOrder).Select(l => new LookupResponse(l.Id, l.Code)));
+            levels.OrderBy(l => l.DisplayOrder)
+                  .Select(l => new LookupResponse(l.Id, l.Code, l.PassPercentage)));
     }
 
     public async Task<ApiResponse<IEnumerable<LookupResponse>>> GetLanguageLevelsAsync(Guid languageId)
@@ -148,10 +149,19 @@ public class LookupService : ILookupService
 
     public async Task<ApiResponse<LookupResponse>> CreateLevelAsync(CreateLevelRequest req)
     {
-        var level = new Level { BranchId = req.BranchId, Code = req.Code, DisplayOrder = req.DisplayOrder };
+        var passError = ValidatePassPercentage(req.PassPercentage);
+        if (passError is not null) return ApiResponse<LookupResponse>.Fail(passError);
+
+        var level = new Level
+        {
+            BranchId = req.BranchId,
+            Code = req.Code,
+            DisplayOrder = req.DisplayOrder,
+            PassPercentage = req.PassPercentage ?? DefaultLevelPassPercentage,
+        };
         await _uow.Repository<Level>().AddAsync(level);
         await _uow.SaveChangesAsync();
-        return ApiResponse<LookupResponse>.Ok(new LookupResponse(level.Id, level.Code));
+        return ApiResponse<LookupResponse>.Ok(new LookupResponse(level.Id, level.Code, level.PassPercentage));
     }
 
     public async Task<ApiResponse<LookupResponse>> UpdateLevelAsync(UpdateLevelRequest req)
@@ -159,11 +169,26 @@ public class LookupService : ILookupService
         var level = (await _uow.Repository<Level>().FindAsync(l => l.Id == req.Id)).FirstOrDefault();
         if (level is null) return ApiResponse<LookupResponse>.Fail("Level not found.");
 
+        var passError = ValidatePassPercentage(req.PassPercentage);
+        if (passError is not null) return ApiResponse<LookupResponse>.Fail(passError);
+
         level.Code = req.Code;
         level.DisplayOrder = req.DisplayOrder;
+        if (req.PassPercentage.HasValue) level.PassPercentage = req.PassPercentage.Value;
         await _uow.SaveChangesAsync();
-        return ApiResponse<LookupResponse>.Ok(new LookupResponse(level.Id, level.Code));
+        return ApiResponse<LookupResponse>.Ok(new LookupResponse(level.Id, level.Code, level.PassPercentage));
     }
+
+    /// <summary>
+    /// The pass mark a level starts with. Existing levels keep whatever the schema
+    /// backfill gave them; this only decides the value for a level created without one.
+    /// </summary>
+    private const decimal DefaultLevelPassPercentage = 50m;
+
+    private static string? ValidatePassPercentage(decimal? value)
+        => value.HasValue && (value.Value < 0m || value.Value > 100m)
+            ? "Pass percentage must be between 0 and 100."
+            : null;
 
     public async Task<ApiResponse<bool>> DeleteLevelAsync(Guid id)
     {

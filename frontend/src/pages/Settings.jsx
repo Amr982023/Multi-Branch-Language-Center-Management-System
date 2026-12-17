@@ -1077,6 +1077,7 @@ export default function Settings() {
               fields={[
                 { key: "name", label: "Code e.g. A1" },
                 { key: "displayOrder", label: "Order" },
+                { key: "passPercentage", label: "Pass % default" },
               ]}
               onSave={(id, data) =>
                 levels.update.mutate({
@@ -1084,6 +1085,10 @@ export default function Settings() {
                   data: {
                     code: data.name,
                     displayOrder: parseInt(data.displayOrder) || 0,
+                    passPercentage:
+                      data.passPercentage === ""
+                        ? null
+                        : parseFloat(data.passPercentage),
                   },
                 })
               }
@@ -1094,11 +1099,16 @@ export default function Settings() {
             fields={[
               { key: "code", label: "Code e.g. A1, B2" },
               { key: "displayOrder", label: "Display Order e.g. 1" },
+              { key: "passPercentage", label: "Pass % default" },
             ]}
             onAdd={(form) =>
               levels.create.mutate({
                 code: form.code,
                 displayOrder: parseInt(form.displayOrder) || 0,
+                passPercentage:
+                  form.passPercentage === ""
+                    ? null
+                    : parseFloat(form.passPercentage),
               })
             }
             buttonLabel="Add Level"

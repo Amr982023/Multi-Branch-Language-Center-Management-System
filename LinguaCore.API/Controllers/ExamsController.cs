@@ -15,11 +15,22 @@ public class ExamsController : ControllerBase
     private readonly IExamService _service;
     public ExamsController(IExamService service) => _service = service;
 
+    /// <summary>
+    /// The branch on the caller's token. Every exam write is checked against the branch
+    /// of the group it lands on, so a user of one branch cannot record a result on
+    /// another branch's exam by sending its id.
+    /// </summary>
+    private Guid? CurrentBranchId =>
+        Guid.TryParse(User.FindFirst("branchId")?.Value, out var id) ? id : null;
+
+    private bool TryGetUserId(out Guid userId)
+        => Guid.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value, out userId);
+
     [HttpPut]
     [Authorize(Policy = PermissionPolicies.ExamsWrite)]
     public async Task<IActionResult> Update([FromBody] UpdateExamRequest req)
     {
-        var result = await _service.UpdateAsync(req);
+        var result = await _service.UpdateAsync(req, CurrentBranchId);
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
@@ -52,10 +63,9 @@ public class ExamsController : ControllerBase
     [Authorize(Policy = PermissionPolicies.ExamsWrite)]
     public async Task<IActionResult> Create([FromBody] CreateExamRequest req)
     {
-        var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        if (!Guid.TryParse(userIdClaim, out var currentUserId))
+        if (!TryGetUserId(out var currentUserId))
             return Unauthorized("Invalid user identity.");
-        var result = await _service.CreateAsync(req, currentUserId);
+        var result = await _service.CreateAsync(req, currentUserId, CurrentBranchId);
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
@@ -63,10 +73,31 @@ public class ExamsController : ControllerBase
     [Authorize(Policy = PermissionPolicies.ExamsWrite)]
     public async Task<IActionResult> AddResult([FromBody] AddExamResultRequest req)
     {
-        var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        if (!Guid.TryParse(userIdClaim, out var currentUserId))
+        if (!TryGetUserId(out var currentUserId))
             return Unauthorized("Invalid user identity.");
-        var result = await _service.AddResultAsync(req, currentUserId);
+        var result = await _service.AddResultAsync(req, currentUserId, CurrentBranchId);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    /// <summary>Correct a mark that was entered wrong.</summary>
+    [HttpPut("result")]
+    [Authorize(Policy = PermissionPolicies.ExamsWrite)]
+    public async Task<IActionResult> CorrectResult([FromBody] CorrectExamResultRequest req)
+    {
+        if (!TryGetUserId(out var currentUserId))
+            return Unauthorized("Invalid user identity.");
+        var result = await _service.CorrectResultAsync(req, currentUserId, CurrentBranchId);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    /// <summary>Delete a mark. The row is kept and hidden; the reason is stored on it.</summary>
+    [HttpDelete("result/{examResultId}")]
+    [Authorize(Policy = PermissionPolicies.ExamsWrite)]
+    public async Task<IActionResult> DeleteResult(Guid examResultId, [FromQuery] string? reason)
+    {
+        if (!TryGetUserId(out var currentUserId))
+            return Unauthorized("Invalid user identity.");
+        var result = await _service.VoidResultAsync(examResultId, reason, currentUserId, CurrentBranchId);
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
@@ -74,7 +105,7 @@ public class ExamsController : ControllerBase
     [Authorize(Policy = PermissionPolicies.ExamsWrite)]
     public async Task<IActionResult> IssueCertificate(Guid examResultId)
     {
-        var result = await _service.IssueCertificateAsync(examResultId);
+        var result = await _service.IssueCertificateAsync(examResultId, CurrentBranchId);
         return result.Success ? Ok(result) : BadRequest(result);
     }
 

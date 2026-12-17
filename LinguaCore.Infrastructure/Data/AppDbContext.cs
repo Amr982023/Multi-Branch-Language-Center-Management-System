@@ -141,6 +141,13 @@ public class AppDbContext : DbContext
             .HasIndex(x => x.QrCode).IsUnique();
         modelBuilder.Entity<Certificate>()
             .HasIndex(x => x.SerialNumber).IsUnique();
+        // One level certificate per student, and one certificate per exam result.
+        modelBuilder.Entity<Certificate>()
+            .HasIndex(x => new { x.StudentId, x.LanguageLevelId }).IsUnique();
+        modelBuilder.Entity<Certificate>()
+            .HasIndex(x => x.ExamResultId)
+            .IsUnique()
+            .HasFilter("\"ExamResultId\" IS NOT NULL");
         modelBuilder.Entity<User>()
             .HasIndex(x => x.Email).IsUnique();
         modelBuilder.Entity<AttendanceRecord>()
@@ -188,6 +195,8 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Exam>()
             .Property(x => x.TotalMarks).HasPrecision(7, 2);
         modelBuilder.Entity<Exam>()
+            .Property(x => x.PassPercentage).HasPrecision(5, 2);
+        modelBuilder.Entity<Level>()
             .Property(x => x.PassPercentage).HasPrecision(5, 2);
         modelBuilder.Entity<GroupInstructorHistory>()
             .Property(x => x.CommissionPct).HasPrecision(5, 2);
@@ -506,6 +515,12 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<ExamResult>()
             .HasIndex(x => new { x.ExamId, x.Passed });
+        // Attempt numbers are unique per student per exam, so a double submit cannot
+        // become "attempt 1" twice. Deleted (voided) attempts drop out of the index.
+        modelBuilder.Entity<ExamResult>()
+            .HasIndex(x => new { x.ExamId, x.StudentId, x.AttemptNumber })
+            .IsUnique()
+            .HasFilter("\"IsVoided\" = false");
 
         // Exam
         modelBuilder.Entity<Exam>()

@@ -4,6 +4,7 @@ using LinguaCore.Domain.Entities;
 using LinguaCore.Domain.Interfaces;
 using LinguaCore.Infrastructure;
 using LinguaCore.Infrastructure.Data;
+using LinguaCore.Infrastructure.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -15,7 +16,7 @@ namespace LinguaCore.Tests;
 /// in-memory provider), the actual UnitOfWork and the actual services. Only the
 /// outbound notification channel and the HTTP context are stubbed.
 /// </summary>
-public sealed class TestWorld : IDisposable
+public sealed partial class TestWorld : IDisposable
 {
     public static readonly Guid PendingStatus = Guid.Parse("10000005-0000-0000-0000-000000000001");
     public static readonly Guid ActiveStatus = Guid.Parse("10000005-0000-0000-0000-000000000002");
@@ -38,6 +39,8 @@ public sealed class TestWorld : IDisposable
     public Guid PaymentMethodId { get; private set; }
     public Guid VisaMethodId { get; private set; }
     public Guid UserId { get; private set; }
+    public Guid LevelId { get; private set; }
+    public Guid LanguageLevelId { get; private set; }
 
     public PaymentService Payments { get; }
     public SessionService Sessions { get; }
@@ -45,6 +48,10 @@ public sealed class TestWorld : IDisposable
     public CenterDeductionService Deductions { get; }
     public EnrollmentService Enrollments { get; }
     public DashboardService Dashboard { get; }
+    public ExamService Exams { get; }
+    public GroupService Groups { get; }
+    public NotificationService Notifications { get; }
+    public CapturingSmtp Smtp { get; }
 
     public TestWorld(string? name = null)
     {
@@ -68,6 +75,13 @@ public sealed class TestWorld : IDisposable
         Deductions = new CenterDeductionService(Uow);
         Enrollments = new EnrollmentService(Uow, http);
         Dashboard = new DashboardService(Uow, Payments);
+        Exams = new ExamService(Uow);
+        Groups = new GroupService(Uow);
+        Smtp = new CapturingSmtp();
+        Notifications = new NotificationService(
+            new NoWhatsApp(), Smtp, Context,
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<NotificationService>.Instance);
     }
 
     /// <summary>
@@ -172,6 +186,8 @@ public sealed class TestWorld : IDisposable
         PaymentMethodId = cash.Id;
         VisaMethodId = visa.Id;
         UserId = user.Id;
+        LevelId = level.Id;
+        LanguageLevelId = languageLevel.Id;
 
         return this;
     }

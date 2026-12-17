@@ -41,10 +41,7 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> Login([FromBody] LoginRequest req)
     {
         // ── Temporary diagnostics — REMOVE in production ──────────────────────
-        Console.WriteLine($"[Login] Attempt for email: {req.Email}");
-        Console.WriteLine(BCrypt.Net.BCrypt.HashPassword("amr123456"));
-
-
+       
         var result = await _auth.LoginAsync(req);
 
         if (!result.Success)

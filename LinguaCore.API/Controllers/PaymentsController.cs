@@ -108,6 +108,24 @@ public class PaymentsController : ControllerBase
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
+    /// <summary>
+    /// Manual commission correction: posts an adjustment ledger row against a payment.
+    /// Positive GrossAmount takes commission back, negative adds it.
+    /// </summary>
+    [HttpPost("commission-adjustments")]
+    [Authorize(Policy = PermissionPolicies.PaymentsWrite)]
+    public async Task<IActionResult> AdjustCommission([FromBody] AdjustCommissionRequest req)
+    {
+        var userIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier)
+                     ?? User.FindFirstValue(JwtRegisteredClaimNames.Sub)
+                     ?? User.FindFirstValue("sub");
+        if (!Guid.TryParse(userIdStr, out var userId))
+            return BadRequest("Cannot resolve user from token.");
+
+        var result = await _service.AdjustCommissionAsync(req, userId);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
     [HttpGet("debts/{branchId:guid}")]
     [Authorize(Policy = PermissionPolicies.PaymentsRead)]
     public async Task<IActionResult> GetDebts(

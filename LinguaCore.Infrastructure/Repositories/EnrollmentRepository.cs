@@ -11,7 +11,7 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
     public EnrollmentRepository(AppDbContext context) : base(context) { }
 
 
-    public async Task<IEnumerable<Enrollment>> FindAsync(Expression<Func<Enrollment, bool>> predicate)
+    public new async Task<IEnumerable<Enrollment>> FindAsync(Expression<Func<Enrollment, bool>> predicate)
         => await _dbSet.Where(predicate).Include(E => E.Student).ThenInclude(S => S.Person).Include(e => e.EnrollStatus).ToListAsync();
 
     public async Task<IEnumerable<Enrollment>> GetByGroupIdsAsync(IEnumerable<Guid> groupIds, IEnumerable<string> statuses)
@@ -53,6 +53,9 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
             .Include(e => e.Payments)
             .FirstOrDefaultAsync(e => e.Id == id);
 
+    // SUSPENDED is included on purpose: a paused student still owes the period they
+    // were enrolled for, and leaving them out made the overdue count disagree with the
+    // debt list (which counts every non-excluded payer, SUSPENDED included).
     public async Task<IEnumerable<Enrollment>> GetOverdueAsync()
         => await _dbSet
             .AsNoTracking()
@@ -60,7 +63,10 @@ public class EnrollmentRepository : GenericRepository<Enrollment>, IEnrollmentRe
             .Include(e => e.Student).ThenInclude(s => s.Person)
             .Include(e => e.Group)
             .Include(e => e.EnrollStatus)
-            .Where(e => e.EnrollStatus.Name == "ACTIVE"
+            .Where(e => (e.EnrollStatus.Name == "ACTIVE"
+                      || e.EnrollStatus.Name == "SUSPENDED"
+                      || e.EnrollStatus.Name == "PARTIAL"
+                      || e.EnrollStatus.Name == "OVERDUE")
                      && e.Payments.Any(p => p.DueDate < DateTime.UtcNow
                                          && p.AmountPaid < p.AmountDue))
             .ToListAsync();

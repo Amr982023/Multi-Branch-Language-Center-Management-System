@@ -528,6 +528,8 @@ public class NotificationService : INotificationService
         var sessionDate = session.ScheduledDate.ToString("dd MMM yyyy");
         var groupName = session.Group?.Name ?? "";
 
+        if (session.Group is null) return;
+
         foreach (var student in session.Group.Enrollments.Select(e => e.Student))
         {
             var msg = SessionCancelledMessage(PersonName(student), groupName, sessionDate);
@@ -603,6 +605,8 @@ public class NotificationService : INotificationService
         var sessionDate = session.ScheduledDate.ToString("dd MMM yyyy");
         var groupName = session.Group?.Name ?? "";
 
+        if (session.Group is null) return;
+
         foreach (var enrollment in session.Group.Enrollments)
         {
             // Defensive guard — only ACTIVE, PENDING, or PARTIAL enrollments get
@@ -667,7 +671,6 @@ public class NotificationService : INotificationService
             }
             else
             {
-                var smtpStatus = "SENT";
                 try
                 {
                     var subject = SubjectFromEventType(eventType);
@@ -684,7 +687,6 @@ public class NotificationService : INotificationService
                     _logger.LogError(ex,
                         "[Notification] SMTP FAILED → student {StudentId} ({Email}): {Error}",
                         student.Id, email, ex.Message);
-                    smtpStatus = "FAILED";
                 }
                
             }
@@ -702,7 +704,6 @@ public class NotificationService : INotificationService
             }
             else
             {
-                var waStatus = "SENT";
                 try
                 {
                     await _whatsApp.SendAsync(phone, message);
@@ -715,7 +716,6 @@ public class NotificationService : INotificationService
                     _logger.LogError(ex,
                         "[Notification] WhatsApp FAILED → student {StudentId} ({Phone}): {Error}",
                         student.Id, phone, ex.Message);
-                    waStatus = "FAILED";
                 }
                
             }
@@ -761,7 +761,6 @@ public class NotificationService : INotificationService
             }
             else
             {
-                var smtpStatus = "SENT";
                 try
                 {
                     await _smtp.SendAsync(
@@ -777,7 +776,6 @@ public class NotificationService : INotificationService
                     _logger.LogError(ex,
                         "[Notification] SMTP FAILED → WaitingList {Id}: {Error}",
                         entry.Id, ex.Message);
-                    smtpStatus = "FAILED";
                 }
                
             }
@@ -794,7 +792,6 @@ public class NotificationService : INotificationService
             }
             else
             {
-                var waStatus = "SENT";
                 try
                 {
                     await _whatsApp.SendAsync(entry.Phone, message);
@@ -807,7 +804,6 @@ public class NotificationService : INotificationService
                     _logger.LogError(ex,
                         "[Notification] WhatsApp FAILED → WaitingList {Id}: {Error}",
                         entry.Id, ex.Message);
-                    waStatus = "FAILED";
                 }
                 
             }

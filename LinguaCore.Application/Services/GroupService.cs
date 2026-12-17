@@ -50,7 +50,8 @@ public class GroupService : IGroupService
     {
         var langValidation = await ValidateInstructorLanguageAsync(req.InstructorId, req.LanguageLevelId);
         if (langValidation is not null)
-            return ApiResponse<GroupResponse>.Fail(langValidation.Message);
+            return ApiResponse<GroupResponse>.Fail(
+                langValidation.Message ?? "The instructor does not teach this language.");
         var group = new Group
         {
             BranchId = req.BranchId,
@@ -136,7 +137,8 @@ public class GroupService : IGroupService
 
         var langValidation = await ValidateInstructorLanguageAsync(req.NewInstructorId, group.LanguageLevelId);
         if (langValidation is not null)
-            return ApiResponse<bool>.Fail(langValidation.Message);
+            return ApiResponse<bool>.Fail(
+                langValidation.Message ?? "The instructor does not teach this language.");
 
         // Close current history record
         var histories = await _uow.Repository<GroupInstructorHistory>()

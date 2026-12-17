@@ -1,6 +1,7 @@
 using LinguaCore.Application.DTOs.Request;
 using LinguaCore.Application.DTOs.Response;
 using LinguaCore.Application.Interfaces.Services;
+using LinguaCore.Application.Services.Money;
 using LinguaCore.Domain.Entities;
 using LinguaCore.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -296,21 +297,8 @@ public class SessionService : ISessionService
         var session = await _uow.Sessions.GetByIdAsync(req.Id);
         if (session is null) return ApiResponse<SessionResponse>.Fail("Session not found.");
 
-        // ?? Financial lock guard ??????????????????????????????????????????????????
-        // Once a session has generated CommissionLedger entries it is financially
-        // frozen. Status cannot be changed to CANCELLED.
-        if (req.Status == "CANCELLED" && session.Status != "CANCELLED")
-        {
-            var hasLedger = (await _uow.CommissionLedgers
-                .FindAsync(l => l.SessionId == session.Id)).Any();
-
-            if (hasLedger)
-                return ApiResponse<SessionResponse>.Fail(
-                    "This session has commission ledger entries and cannot be cancelled. " +
-                    "Use an adjustment ledger entry to correct commissions instead.");
-        }
-
         var isCompletingNow = req.Status == "COMPLETED" && session.Status != "COMPLETED";
+        var isCancellingNow = req.Status == "CANCELLED" && session.Status != "CANCELLED";
 
         session.InstructorId = req.InstructorId;
         session.ScheduledDate = req.ScheduledDate.ToUniversalTime();
@@ -320,18 +308,29 @@ public class SessionService : ISessionService
         session.Status = req.Status;
         session.CancelledReason = req.CancelledReason;
 
-        if (!isCompletingNow)
+        if (!isCompletingNow && !isCancellingNow)
         {
             _uow.Sessions.Update(session);
             await _uow.SaveChangesAsync();
             return ApiResponse<SessionResponse>.Ok(await MapAsync(session));
         }
 
-        // ?? Commission distribution happens on completion ?????????????????????????
+        // ── Money moves inside one transaction ────────────────────────────────
+        // Completing a session distributes commission for it; cancelling a session that
+        // already carries commission posts a reversing adjustment row.
+        //
+        // Cancelling used to be refused outright ("this session has commission ledger
+        // entries and cannot be cancelled"), which left the front desk with no way to
+        // record a session that was called off after the money came in. The original
+        // ledger rows stay exactly as booked; the adjustment records the correction.
         await _uow.BeginTransactionAsync();
         try
         {
-            await DistributeCommissionAsync(session);
+            if (isCancellingNow)
+                await ReverseSessionCommissionAsync(session);
+
+            if (isCompletingNow)
+                await DistributeCommissionAsync(session);
 
             _uow.Sessions.Update(session);
             await _uow.SaveChangesAsync();
@@ -344,22 +343,52 @@ public class SessionService : ISessionService
             throw;
         }
 
-        // ?? Absent notifications � fire after commit, best-effort ?????????????????
-        // Runs outside the transaction so a notification failure never rolls back
-        // the financial data. Both channels are enabled by default; the caller can
-        // override via the controller's ?channel= param in future if needed.
-        try
+        if (isCompletingNow)
         {
-            await _notifications.SendAbsentStudentsAsync(session.Id);
-        }
-        catch (Exception ex)
-        {
-            // Log but don't surface � attendance notifications are non-critical.
-            
+            // ── Absent notifications — fire after commit, best-effort ─────────────
+            // Runs outside the transaction so a notification failure never rolls back
+            // the financial data.
+            try
+            {
+                await _notifications.SendAbsentStudentsAsync(session.Id);
+            }
+            catch (Exception)
+            {
+                // Attendance notifications are non-critical: never surface this.
+            }
         }
 
         var saved = await _uow.Sessions.GetByIdAsync(session.Id);
         return ApiResponse<SessionResponse>.Ok(await MapAsync(saved!));
+    }
+
+    /// <summary>
+    /// Posts one reversing adjustment row per payment that had commission booked
+    /// against this session, so the instructor is not paid for a session that did
+    /// not happen. Idempotent: a second cancellation pass finds nothing outstanding.
+    /// </summary>
+    private async Task ReverseSessionCommissionAsync(Session session)
+    {
+        var rows = (await _uow.CommissionLedgers
+            .FindAsync(l => l.SessionId == session.Id && !l.IsAdjustment))
+            .ToList();
+
+        if (rows.Count == 0) return;
+
+        foreach (var paymentId in rows.Select(l => l.PaymentId).Distinct())
+        {
+            var payment = await _uow.Payments.Query()
+                .Include(p => p.Enrollment).ThenInclude(e => e.Group)
+                .Include(p => p.PeriodLabel)
+                .FirstOrDefaultAsync(p => p.Id == paymentId);
+
+            if (payment is null) continue;
+
+            await CommissionAdjustmentWriter.ReverseSessionAsync(
+                _uow, payment, session,
+                CommissionAdjustmentWriter.ReasonSessionCancelled,
+                payment.RecordedBy);
+        }
     }
 
     /// <summary>
@@ -368,6 +397,11 @@ public class SessionService : ISessionService
     /// that haven't fully distributed their commission yet AND are not blocked
     /// by an early exit refund (IsCommissionDistributionBlocked = false).
     /// Also updates Session.IsCommissionFullyDistributed.
+    ///
+    /// The split — percentage and session count — comes from the Payment row, not
+    /// from the group. Editing a group's commission rate or a period's session count
+    /// after money was taken used to silently re-split that money; now the numbers
+    /// frozen at payment time are the ones used.
     /// </summary>
     private async Task DistributeCommissionAsync(Session session)
     {
@@ -375,20 +409,20 @@ public class SessionService : ISessionService
         var groupPeriod = await _uow.GroupPeriods.GetAsync(session.GroupId, session.PeriodLabelId);
         var group = await _uow.Groups.GetByIdAsync(session.GroupId);
 
-        var expectedSessionCount = groupPeriod?.ExpectedSessionsCount
+        var groupExpectedSessionCount = groupPeriod?.ExpectedSessionsCount
             ?? group?.SessionsPerMonth
             ?? 1;
-        if (expectedSessionCount <= 0) expectedSessionCount = 1; // guard divide-by-zero
 
         // ?? Load commission rate ??????????????????????????????????????????????
         var groupWithDetails = await _uow.Groups.GetWithDetailsAsync(session.GroupId);
-        var commissionPct = groupWithDetails!.InstructorCommissionPct;
+        var groupCommissionPct = groupWithDetails!.InstructorCommissionPct;
+        var branchId = groupWithDetails.BranchId;
 
         // ?? Find matching payments ????????????????????????????????????????????
         // Conditions (ALL must be true):
         //   1. Same group + period label
         //   2. CommissionDistributionCompleted = false  (still has sessions to distribute)
-        //   3. IsCommissionDistributionBlocked = false  ? NEW: skip refunded payments
+        //   3. IsCommissionDistributionBlocked = false  → NEW: skip refunded payments
         //
         // When a student exits early, ProcessEarlyExitRefundAsync sets
         // IsCommissionDistributionBlocked = true on their latest payment.
@@ -406,12 +440,21 @@ public class SessionService : ISessionService
 
         foreach (var payment in matchingPayments)
         {
-            // Duplicate guard � mirrors DB unique index (PaymentId, SessionId).
+            // Duplicate guard � mirrors DB unique index (PaymentId, SessionId).
             var alreadyExists = (await _uow.CommissionLedgers
                 .FindAsync(l => l.PaymentId == payment.Id && l.SessionId == session.Id))
                 .Any();
 
             if (alreadyExists) continue;
+
+            // Frozen at payment time; the group values are only a fallback for
+            // payments taken before the split was snapshotted.
+            var expectedSessionCount = CommissionMath.ResolveExpectedSessions(
+                payment.ExpectedSessionsCountAtPayment, groupExpectedSessionCount);
+            if (expectedSessionCount <= 0) expectedSessionCount = 1; // guard divide-by-zero
+
+            var commissionPct = CommissionMath.ResolveCommissionPct(
+                payment.CommissionPct, groupCommissionPct);
 
             // Rounding: the final session absorbs the remainder so that
             // SUM(GrossPayment) == Payment.AmountPaid exactly.
@@ -425,14 +468,15 @@ public class SessionService : ISessionService
                     .FindAsync(l => l.PaymentId == payment.Id && !l.IsAdjustment))
                     .Sum(l => l.GrossPayment);
 
-                perSessionGross = payment.AmountPaid - alreadyDistributed;
+                perSessionGross = CommissionMath.RemainderGross(payment.AmountPaid, alreadyDistributed);
             }
             else
             {
-                perSessionGross = Math.Round(payment.AmountPaid / expectedSessionCount, 2);
+                perSessionGross = CommissionMath.FlatPerSessionGross(
+                    payment.AmountPaid, expectedSessionCount);
             }
 
-            var commissionAmount = Math.Round(perSessionGross * commissionPct / 100, 2);
+            var commissionAmount = CommissionMath.CommissionFor(perSessionGross, commissionPct);
 
             ledgersToAdd.Add(new CommissionLedger
             {
@@ -445,6 +489,11 @@ public class SessionService : ISessionService
                 CommissionAmount = commissionAmount,
                 CentreAmount = perSessionGross - commissionAmount,
                 IsAdjustment = false,
+                // One recognition date for income and commission: the date the money
+                // behind this payment was collected, unless that date already sits in
+                // a confirmed closing (see RecognitionDateResolver).
+                RecognizedAt = await RecognitionDateResolver.ResolveAsync(
+                    _uow, branchId, payment.PaymentDate),
             });
 
             payment.ProcessedSessionsCount++;
@@ -465,13 +514,13 @@ public class SessionService : ISessionService
         // ?? Determine Session.IsCommissionFullyDistributed ????????????????????
         //
         // ExpectedPayerCount = enrollments NOT in (DROPPED, EXITED_REFUNDED,
-        //   CANCELLED, COMPLETED). These students have left � their payments are
+        //   CANCELLED, COMPLETED). These students have left � their payments are
         //   either blocked or never existed for this period, so they don't count.
         //
         // Note: EXITED_REFUNDED is already in _excludedFromExpected, so exited
         // students are correctly removed from the expected payer count, and their
         // blocked payment never contributed a ledger entry. Both sides are
-        // consistent � the flag calculates correctly without any extra logic.
+        // consistent � the flag calculates correctly without any extra logic.
         var allGroupEnrollments = await _uow.Enrollments.GetByGroupAsync(session.GroupId);
         var expectedPayerCount = GetExpectedPayerCount(allGroupEnrollments);
 

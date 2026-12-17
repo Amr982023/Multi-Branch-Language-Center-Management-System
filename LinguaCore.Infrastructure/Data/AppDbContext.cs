@@ -61,6 +61,7 @@ public class AppDbContext : DbContext
 
     // Finance
     public DbSet<Payment> Payments => Set<Payment>();
+    public DbSet<Receipt> Receipts => Set<Receipt>();
     public DbSet<RefundRecord> RefundRecords => Set<RefundRecord>();
     public DbSet<CommissionLedger> CommissionLedgers => Set<CommissionLedger>();
 
@@ -441,10 +442,28 @@ public class AppDbContext : DbContext
             .HasDatabaseName("IX_Payment_PaymentDate_Id");
         modelBuilder.Entity<Payment>()
             .HasIndex(p => new { p.EnrollmentId, p.PeriodLabelId })
-            .HasDatabaseName("IX_Payment_EnrollmentId_PeriodLabelId");
+            .HasDatabaseName("IX_Payment_EnrollmentId_PeriodLabelId")
+            .IsUnique();
         modelBuilder.Entity<Payment>()
             .HasIndex(p => p.PaymentMethodId)
             .HasDatabaseName("IX_Payment_PaymentMethodId");
+
+        // Receipt — one row per money movement (collection, settle, refund).
+        modelBuilder.Entity<Receipt>()
+            .HasOne(r => r.Payment).WithMany()
+            .HasForeignKey(r => r.PaymentId).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<Receipt>()
+            .HasOne(r => r.PaymentMethod).WithMany()
+            .HasForeignKey(r => r.PaymentMethodId).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<Receipt>()
+            .HasOne(r => r.Branch).WithMany()
+            .HasForeignKey(r => r.BranchId).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<Receipt>()
+            .HasIndex(r => new { r.BranchId, r.CollectedAt, r.Id })
+            .HasDatabaseName("IX_Receipt_BranchId_CollectedAt_Id");
+        modelBuilder.Entity<Receipt>()
+            .HasIndex(r => r.PaymentId)
+            .HasDatabaseName("IX_Receipt_PaymentId");
 
         // RefundRecord
         modelBuilder.Entity<RefundRecord>()

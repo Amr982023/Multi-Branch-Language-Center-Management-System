@@ -2,10 +2,12 @@ using LinguaCore.Application.DTOs.Request;
 using LinguaCore.Application.DTOs.Request.Filters;
 using LinguaCore.Application.DTOs.Response;
 using LinguaCore.Application.Interfaces.Services;
+using LinguaCore.Application.Services.Money;
 using LinguaCore.Domain.Common;
 using LinguaCore.Domain.Entities;
 using LinguaCore.Domain.Interfaces;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 
 namespace LinguaCore.Application.Services;
 
@@ -59,6 +61,21 @@ public class PaymentService : IPaymentService
     => groupEnrollments.Count(
         e => e.EnrollStatus?.Name is not null &&
              _financiallyExpectedStatuses.Contains(e.EnrollStatus.Name));
+    /// <summary>
+    /// Amount guards for a new payment. Returns null when the amounts are usable.
+    /// Kept static and pure so the rules can be tested without a database.
+    /// </summary>
+    public static string? ValidateAmounts(decimal amountDue, decimal amountPaid)
+    {
+        if (amountDue < 0)
+            return "Amount due cannot be negative.";
+        if (amountPaid < 0)
+            return "Amount paid cannot be negative.";
+        if (amountPaid > amountDue)
+            return $"Amount paid ({amountPaid:0.##}) cannot exceed the amount due ({amountDue:0.##}).";
+        return null;
+    }
+
     public async Task<ApiResponse<PaymentResponse>> CreateAsync(
    CreatePaymentRequest req, Guid recordedBy)
     {
@@ -73,10 +90,20 @@ public class PaymentService : IPaymentService
             return ApiResponse<PaymentResponse>.Fail(
                 "PeriodLabel not found. Select a valid period from Lookups.");
 
+        // ── 2.1 Amount validation ─────────────────────────────────────────────
+        // A payment used to be written with whatever numbers arrived, so a negative
+        // amount or a payment above the amount due silently produced impossible
+        // ledgers. Reject it at the door instead.
+        var amountError = ValidateAmounts(req.AmountDue, req.AmountPaid);
+        if (amountError is not null)
+            return ApiResponse<PaymentResponse>.Fail(amountError);
+
         // ── 2.5 Guard: only ONE payment allowed per enrollment + period ────────
         // Prevents duplicate submissions (double-click, retry, etc.) from creating
         // two separate Payment rows for the same enrollment+period, which would
         // also double up the commission-ledger distribution logic in step 5.
+        // The database carries a matching unique index; this check just gives a
+        // readable message instead of a constraint violation.
         var duplicatePayment = (await _uow.Payments.FindAsync(p =>
                 p.EnrollmentId == req.EnrollmentId &&
                 p.PeriodLabelId == req.PeriodLabelId))
@@ -98,6 +125,18 @@ public class PaymentService : IPaymentService
 
         var groupPeriod = await _uow.GroupPeriods.GetAsync(groupId, req.PeriodLabelId);
         var expectedCount = groupPeriod?.ExpectedSessionsCount ?? group.SessionsPerMonth;
+
+        // A zero session count used to divide by zero below and take the whole request
+        // down with a 500. Refuse the payment and say what is missing.
+        if (expectedCount <= 0)
+            return ApiResponse<PaymentResponse>.Fail(
+                "The expected session count for this group and period is not set. " +
+                "Set it on the group period before taking a payment.");
+
+        // The commission split is frozen here, at payment time. DistributeCommission
+        // used to re-read the group's live percentage and the period's live session
+        // count at every completion, so editing either one later silently changed the
+        // split on money that had already been taken.
         var commissionPct = group.InstructorCommissionPct;
 
         // ── 4. Create Payment ─────────────────────────────────────────────────
@@ -117,127 +156,173 @@ public class PaymentService : IPaymentService
             Notes = req.Notes,
             ProcessedSessionsCount = 0,
             CommissionDistributionCompleted = false,
+            CommissionPct = commissionPct,
+            ExpectedSessionsCountAtPayment = expectedCount,
         };
-        await _uow.Payments.AddAsync(payment);
-        await _uow.SaveChangesAsync(); // flush to get payment.Id
 
-        // ── 5. Catch-up: distribute commission for sessions already run ───────
-        //
-        // When a student pays late, sessions may already exist for this period.
-        // We generate one CommissionLedger entry per existing session now.
-        //
-        // Flat amount only — NO remainder adjustment here.
-        // The rounding remainder is applied exclusively in SessionService.CreateAsync
-        // when ProcessedSessionsCount + 1 == ExpectedSessionsCount (the actual
-        // final session of the period). Applying it here would assign the full
-        // remainder to whichever existing session happens to be last in the list,
-        // which is not the final session of the period.
-        //
-        // Example (correct):
-        //   Payment = 1000, Expected = 8, Existing sessions at payment time = [S1, S2]
-        //   S1 → 125.00  (flat)
-        //   S2 → 125.00  (flat)
-        //   ProcessedSessionsCount = 2, Completed = false
-        //   S3–S7 → 125.00 each (as SessionService creates them going forward)
-        //   S8    → 125.00 + remainder (SessionService final-session logic)
-        var existingSessions = (await _uow.Sessions.FindAsync(
-                s => s.GroupId == groupId &&
-                     s.PeriodLabelId == req.PeriodLabelId &&
-                     s.Status != "CANCELLED"))
-            .OrderBy(s => s.SessionNumber)
-            .ToList();
-
-        var ledgersToAdd = new List<CommissionLedger>();
-        var perSessionGross = Math.Round(req.AmountPaid / expectedCount, 2); // flat, no remainder
-
-        foreach (var session in existingSessions)
+        await _uow.BeginTransactionAsync();
+        try
         {
-            // Duplicate guard — mirrors DB unique index (PaymentId, SessionId).
-            var alreadyExists = (await _uow.CommissionLedgers
-                .FindAsync(l => l.PaymentId == payment.Id && l.SessionId == session.Id))
-                .Any();
-
-            if (alreadyExists) continue;
-
-            var commissionAmount = Math.Round(perSessionGross * commissionPct / 100, 2);
-
-            ledgersToAdd.Add(new CommissionLedger
+            await _uow.Payments.AddAsync(payment);
+            try
             {
-                PaymentId = payment.Id,
-                SessionId = session.Id,
-                InstructorId = session.InstructorId,
-                GroupId = groupId,
-                CommissionPct = commissionPct,
-                GrossPayment = perSessionGross,
-                CommissionAmount = commissionAmount,
-                CentreAmount = perSessionGross - commissionAmount,
-                PeriodLabel = periodLabel.Name,
-                IsAdjustment = false,
-            });
+                await _uow.SaveChangesAsync(); // flush to get payment.Id
+            }
+            catch (DbUpdateException)
+            {
+                // The unique index on (EnrollmentId, PeriodLabelId) fired: another
+                // request created this payment between our check and our insert.
+                await _uow.RollbackTransactionAsync();
+                return ApiResponse<PaymentResponse>.Fail(
+                    $"A payment already exists for this enrollment in period '{periodLabel.Name}'. " +
+                    "Use Settle Balance to add an additional amount to the existing payment instead.");
+            }
 
-            payment.ProcessedSessionsCount++;
-        }
+            // ── 4.5 Receipt: the money that actually arrived, on the date it arrived ──
+            // Income reporting and the cash drawer read Receipts, not PaymentDate, so a
+            // balance collected later lands in the month it was collected.
+            var receipt = req.AmountPaid == 0m
+                ? null
+                : await ReceiptWriter.RecordAsync(
+                    _uow, payment, req.AmountPaid, payment.PaymentDate,
+                    ReceiptKinds.Collection, recordedBy);
 
-        // Complete only if every expected session already existed at payment time.
-        if (payment.ProcessedSessionsCount >= expectedCount)
-            payment.CommissionDistributionCompleted = true;
+            // ── 5. Catch-up: distribute commission for sessions already held ───────
+            //
+            // When a student pays late, sessions may already have been held for this
+            // period. We generate one CommissionLedger entry per HELD session now.
+            //
+            // The status filter is the whole fix here. It used to be
+            // `s.Status != "CANCELLED"`, which also matched every future session that
+            // had merely been scheduled — so paying for the month booked commission on
+            // the whole month in one go, including sessions that had not happened and
+            // might never happen.
+            //
+            // Flat amount only — NO remainder adjustment in the loop.
+            // The rounding remainder is applied to the LAST session the payment covers
+            // (see the block after the loop), matching SessionService's final-session rule.
+            var existingSessions = (await _uow.Sessions.FindAsync(
+                    s => s.GroupId == groupId &&
+                         s.PeriodLabelId == req.PeriodLabelId &&
+                         s.Status == "COMPLETED"))
+                .OrderBy(s => s.SessionNumber)
+                .ToList();
 
-        if (ledgersToAdd.Count > 0)
-            await _uow.CommissionLedgers.AddRangeAsync(ledgersToAdd);
-
-        _uow.Payments.Update(payment);
-
-        // ── 6. Re-evaluate IsCommissionFullyDistributed on affected sessions ──
-        //
-        // This late payment adds a new ledger entry to each existing session.
-        // Re-check whether any of those sessions are now fully distributed.
-        //
-        // Uses the same rule as SessionService step 8:
-        //   LedgerCountForSession >= ExpectedPayerCount (enrollment-based, not payment-based)
-        //
-        // We load all enrollments now — AFTER the payment is saved but BEFORE the
-        // enrollment status is changed from PENDING → ACTIVE in step 7. This is
-        // correct because the paying student is still PENDING at this point and
-        // is already included in GetExpectedPayerCount (PENDING is an expected status).
-        // Their new ledger entry (in ledgersToAdd) accounts for them, so the math
-        // is correct without any special-casing of the status transition.
-        if (existingSessions.Any())
-        {
-            var allGroupEnrollments = await _uow.Enrollments.GetByGroupAsync(groupId);
-            var expectedPayerCount = GetExpectedPayerCount(allGroupEnrollments);
+            var ledgersToAdd = new List<CommissionLedger>();
+            var perSessionGross = CommissionMath.FlatPerSessionGross(req.AmountPaid, expectedCount);
 
             foreach (var session in existingSessions)
             {
-                // Ledger entries already in DB for this session (from prior payments)
-                var existingLedgerCount = (await _uow.CommissionLedgers
-    .FindAsync(l => l.SessionId == session.Id && !l.IsAdjustment))
-    .Count();
+                // Duplicate guard — mirrors DB unique index (PaymentId, SessionId).
+                var alreadyExists = (await _uow.CommissionLedgers
+                    .FindAsync(l => l.PaymentId == payment.Id && l.SessionId == session.Id))
+                    .Any();
 
-                // +1 for the entry we just created for this session (not yet saved)
-                var newEntry = ledgersToAdd.Any(l => l.SessionId == session.Id) ? 1 : 0;
-                var totalForSession = existingLedgerCount + newEntry;
+                if (alreadyExists) continue;
 
-                if (totalForSession >= expectedPayerCount && expectedPayerCount > 0)
+                var commissionAmount = CommissionMath.CommissionFor(perSessionGross, commissionPct);
+
+                ledgersToAdd.Add(new CommissionLedger
                 {
-                    session.IsCommissionFullyDistributed = true;
-                    _uow.Sessions.Update(session);
+                    PaymentId = payment.Id,
+                    SessionId = session.Id,
+                    InstructorId = session.InstructorId,
+                    GroupId = groupId,
+                    CommissionPct = commissionPct,
+                    GrossPayment = perSessionGross,
+                    CommissionAmount = commissionAmount,
+                    CentreAmount = perSessionGross - commissionAmount,
+                    PeriodLabel = periodLabel.Name,
+                    IsAdjustment = false,
+                    // One recognition date for income and commission: the date the
+                    // money was collected (see RecognitionDateResolver).
+                    RecognizedAt = receipt?.CollectedAt ?? ReceiptWriter.AsUtc(payment.PaymentDate),
+                });
+
+                payment.ProcessedSessionsCount++;
+            }
+
+            // Complete only if every expected session had already been held.
+            if (payment.ProcessedSessionsCount >= expectedCount)
+                payment.CommissionDistributionCompleted = true;
+
+            // The payment is fully distributed inside this catch-up, so no later session
+            // will ever run the final-session remainder step. Apply it here instead,
+            // otherwise SUM(gross) would drift from AmountPaid by the rounding cents.
+            if (payment.CommissionDistributionCompleted && ledgersToAdd.Count > 0)
+            {
+                var last = ledgersToAdd[^1];
+                var othersGross = ledgersToAdd.Where(l => !ReferenceEquals(l, last)).Sum(l => l.GrossPayment);
+                var target = CommissionMath.RemainderGross(req.AmountPaid, othersGross);
+
+                last.GrossPayment = target;
+                last.CommissionAmount = CommissionMath.CommissionFor(target, commissionPct);
+                last.CentreAmount = target - last.CommissionAmount;
+            }
+
+            if (ledgersToAdd.Count > 0)
+                await _uow.CommissionLedgers.AddRangeAsync(ledgersToAdd);
+
+            _uow.Payments.Update(payment);
+
+            // ── 6. Re-evaluate IsCommissionFullyDistributed on affected sessions ──
+            //
+            // This late payment adds a new ledger entry to each held session.
+            // Re-check whether any of those sessions are now fully distributed.
+            //
+            // Uses the same rule as SessionService step 8:
+            //   LedgerCountForSession >= ExpectedPayerCount (enrollment-based, not payment-based)
+            //
+            // We load all enrollments now — AFTER the payment is saved but BEFORE the
+            // enrollment status is changed from PENDING → ACTIVE in step 7. This is
+            // correct because the paying student is still PENDING at this point and
+            // is already included in GetExpectedPayerCount (PENDING is an expected status).
+            // Their new ledger entry (in ledgersToAdd) accounts for them, so the math
+            // is correct without any special-casing of the status transition.
+            if (existingSessions.Count > 0)
+            {
+                var allGroupEnrollments = await _uow.Enrollments.GetByGroupAsync(groupId);
+                var expectedPayerCount = GetExpectedPayerCount(allGroupEnrollments);
+
+                foreach (var session in existingSessions)
+                {
+                    // Ledger entries already in DB for this session (from prior payments)
+                    var existingLedgerCount = (await _uow.CommissionLedgers
+        .FindAsync(l => l.SessionId == session.Id && !l.IsAdjustment))
+        .Count();
+
+                    // +1 for the entry we just created for this session (not yet saved)
+                    var newEntry = ledgersToAdd.Any(l => l.SessionId == session.Id) ? 1 : 0;
+                    var totalForSession = existingLedgerCount + newEntry;
+
+                    if (totalForSession >= expectedPayerCount && expectedPayerCount > 0)
+                    {
+                        session.IsCommissionFullyDistributed = true;
+                        _uow.Sessions.Update(session);
+                    }
                 }
             }
-        }
 
-        // ── 7. Activate enrollment on first payment if still PENDING ──────────
-        if (enrollment.EnrollStatus?.Name == "PENDING" && req.AmountPaid > 0)
-        {
-            var activeStatus = await _uow.Repository<EnrollStatus>()
-                .FirstOrDefaultAsync(s => s.Name == "ACTIVE");
-            if (activeStatus is not null)
+            // ── 7. Activate enrollment on first payment if still PENDING ──────────
+            if (enrollment.EnrollStatus?.Name == "PENDING" && req.AmountPaid > 0)
             {
-                enrollment.EnrollStatusId = activeStatus.Id;
-                _uow.Enrollments.Update(enrollment);
+                var activeStatus = await _uow.Repository<EnrollStatus>()
+                    .FirstOrDefaultAsync(s => s.Name == "ACTIVE");
+                if (activeStatus is not null)
+                {
+                    enrollment.EnrollStatusId = activeStatus.Id;
+                    _uow.Enrollments.Update(enrollment);
+                }
             }
-        }
 
-        await _uow.SaveChangesAsync();
+            await _uow.SaveChangesAsync();
+            await _uow.CommitTransactionAsync();
+        }
+        catch
+        {
+            await _uow.RollbackTransactionAsync();
+            throw;
+        }
 
         // ── 8. Map and return response ────────────────────────────────────────
         var pm = await _uow.Repository<PaymentMethod>().GetByIdAsync(req.PaymentMethodId);
@@ -535,10 +620,66 @@ public class PaymentService : IPaymentService
                 l.CreatedAt)));
     }
 
+    // ── Manual commission correction ──────────────────────────────────────────
+
+    /// <summary>
+    /// Posts an adjustment ledger row instead of editing a booked one.
+    /// Positive gross takes commission back, negative gross adds it.
+    /// </summary>
+    public async Task<ApiResponse<CommissionAdjustmentResponse>> AdjustCommissionAsync(
+        AdjustCommissionRequest req, Guid recordedBy)
+    {
+        if (string.IsNullOrWhiteSpace(req.Reason))
+            return ApiResponse<CommissionAdjustmentResponse>.Fail(
+                "A reason is required for a manual commission correction.");
+        if (req.GrossAmount == 0m)
+            return ApiResponse<CommissionAdjustmentResponse>.Fail(
+                "Adjustment amount cannot be zero.");
+
+        var payment = await _uow.Payments.Query()
+            .Include(p => p.Enrollment).ThenInclude(e => e.Group)
+            .Include(p => p.PeriodLabel)
+            .FirstOrDefaultAsync(p => p.Id == req.PaymentId);
+        if (payment is null)
+            return ApiResponse<CommissionAdjustmentResponse>.Fail("Payment not found.");
+
+        var rows = (await _uow.CommissionLedgers
+            .FindAsync(l => l.PaymentId == payment.Id)).ToList();
+
+        var booked = rows.Where(l => !l.IsAdjustment).Sum(l => l.GrossPayment);
+        var alreadyAdjusted = rows.Where(l => l.IsAdjustment).Sum(l => l.GrossPayment);
+        var stillBooked = booked + alreadyAdjusted;
+
+        if (req.GrossAmount > stillBooked)
+            return ApiResponse<CommissionAdjustmentResponse>.Fail(
+                $"Cannot take back {req.GrossAmount:0.##}: only {stillBooked:0.##} of commission gross is still booked on this payment.");
+
+        await _uow.BeginTransactionAsync();
+        try
+        {
+            var row = await CommissionAdjustmentWriter.ReverseAsync(
+                _uow, payment, req.GrossAmount,
+                req.Reason.Trim(), recordedBy, req.SessionId);
+
+            await _uow.SaveChangesAsync();
+            await _uow.CommitTransactionAsync();
+
+            return ApiResponse<CommissionAdjustmentResponse>.Ok(
+                new CommissionAdjustmentResponse(
+                    payment.Id, row.Id, row.GrossPayment, row.CommissionAmount,
+                    row.AdjustmentReason ?? string.Empty, row.RecognizedAt));
+        }
+        catch
+        {
+            await _uow.RollbackTransactionAsync();
+            throw;
+        }
+    }
+
     // ── Private map ───────────────────────────────────────────────────────────
 
     public async Task<ApiResponse<IEnumerable<PaymentDebtResponse>>> GetDebtsByBranchAsync(
-     Guid branchId, DateTime? from = null, DateTime? to = null)
+     Guid? branchId, DateTime? from = null, DateTime? to = null)
     {
         // NOTE: from/to are only used below in in-memory comparisons against
         // `referenceDate` (a value computed in C#, not translated to SQL), so
@@ -548,13 +689,16 @@ public class PaymentService : IPaymentService
         from = AsUtc(from);
         to = AsUtc(to);
 
-        // 1. Overdue threshold
-        var setting = await _uow.Repository<AppSetting>()
-            .FirstOrDefaultAsync(s => s.Key == "payment.overdue_days");
-        var overdueDays = int.TryParse(setting?.Value, out var d) ? d : 30;
+        // 1. Overdue is decided by DueDate (see the debt rows below). The old
+        //    "payment.overdue_days" setting is no longer part of the definition — it
+        //    made the same student overdue on different days in different screens.
 
-        // 2. Load ALL data for this branch in bulk
-        var groups = (await _uow.Groups.GetByBranchAsync(branchId)).ToList();
+        // 2. Load ALL data for this branch in bulk.
+        //    A null branch means "every branch" (the dashboard's default view),
+        //    which used to be silently translated into Guid.Empty and returned nothing.
+        var groups = (branchId.HasValue
+            ? await _uow.Groups.GetByBranchAsync(branchId.Value)
+            : await _uow.Repository<Group>().GetAllAsync()).ToList();
         if (!groups.Any())
             return ApiResponse<IEnumerable<PaymentDebtResponse>>.Ok([]);
 
@@ -579,18 +723,10 @@ public class PaymentService : IPaymentService
         var allGroupPeriods = (await _uow.Repository<GroupPeriod>().FindAsync(gp =>
             groupIds.Contains(gp.GroupId))).ToList();
 
-        var sessionIds = allSessions.Select(s => s.Id).ToHashSet();
-        var allAttendances = (await _uow.Attendances.FindAsync(a =>
-            sessionIds.Contains(a.SessionId) &&
-            a.Status == "PRESENT" &&
-            !a.Reverted)).ToList();
-
         // 3. Lookups for O(1) access
         var sessionsByGroup = allSessions
             .GroupBy(s => s.GroupId)
             .ToDictionary(g => g.Key, g => g.ToList());
-
-        var sessionsById = allSessions.ToDictionary(s => s.Id);
 
         var enrollmentsByGroup = allEnrollments
             .GroupBy(e => e.GroupId)
@@ -604,40 +740,27 @@ public class PaymentService : IPaymentService
             .GroupBy(gp => gp.GroupId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
-        var attendancesByStudent = allAttendances
-            .GroupBy(a => a.StudentId)
-            .ToDictionary(g => g.Key, g => g.ToList());
-
         var result = new List<PaymentDebtResponse>();
         var handledDebtKeys = new HashSet<(Guid EnrollmentId, Guid PeriodLabelId)>();
 
-        DateTime? GetFirstAttendedDate(Enrollment enrollment, List<Session>? periodSessions)
+        // One rule, and one a member of staff can repeat: a payment is late when its due
+        // date has passed with money still owed. The due date is the payment's own
+        // DueDate; when that is missing, it is the later of the enrollment date and the
+        // first session date of the period.
+        //
+        // This replaced a four-step chain (first attended session, then first scheduled
+        // session, then the group period's creation date, then the enrollment date) that
+        // nobody could explain and that moved the reference date whenever attendance was
+        // edited.
+        DateTime ResolveReferenceDate(Enrollment enrollment, List<Session>? periodSessions)
         {
-            if (periodSessions is null || !periodSessions.Any()) return null;
-            if (!attendancesByStudent.TryGetValue(enrollment.StudentId, out var studentAttendances))
-                return null;
+            var enrollmentDate = enrollment.EnrollDate;
 
-            var periodSessionIds = periodSessions.Select(s => s.Id).ToHashSet();
-            return studentAttendances
-                .Where(a => periodSessionIds.Contains(a.SessionId))
-                .Select(a => sessionsById.TryGetValue(a.SessionId, out var s) ? s.ScheduledDate : (DateTime?)null)
-                .Where(dt => dt.HasValue)
-                .OrderBy(dt => dt)
-                .FirstOrDefault();
-        }
+            if (periodSessions is null || periodSessions.Count == 0)
+                return enrollmentDate;
 
-        DateTime ResolveReferenceDate(Enrollment enrollment, List<Session>? periodSessions, GroupPeriod? groupPeriod)
-        {
-            // Tier 1 — earliest attended session
-            var attended = GetFirstAttendedDate(enrollment, periodSessions);
-            if (attended.HasValue) return attended.Value;
-
-            // Tier 2 — first scheduled session of the period
-            if (periodSessions is not null && periodSessions.Any())
-                return periodSessions.OrderBy(s => s.ScheduledDate).First().ScheduledDate;
-
-            // Tier 3 — GroupPeriod creation date, or enrollment date as last resort
-            return groupPeriod?.CreatedAt ?? enrollment.EnrollDate;
+            var firstSession = periodSessions.Min(s => s.ScheduledDate);
+            return firstSession > enrollmentDate ? firstSession : enrollmentDate;
         }
 
         foreach (var group in groups)
@@ -649,7 +772,7 @@ public class PaymentService : IPaymentService
             groupPeriodsByGroup.TryGetValue(group.Id, out var groupPeriods);
 
             var periodIdsFromSessions = hasSessions
-                ? sessions.Select(s => s.PeriodLabelId).Distinct()
+                ? sessions!.Select(s => s.PeriodLabelId).Distinct()
                 : Enumerable.Empty<Guid>();
 
             var periodIdsFromGroupPeriods = groupPeriods?.Select(gp => gp.PeriodLabelId).Distinct()
@@ -669,7 +792,7 @@ public class PaymentService : IPaymentService
             foreach (var periodLabelId in allPeriodIdsForGroup)
             {
                 var periodSessions = hasSessions
-                    ? sessions.Where(s => s.PeriodLabelId == periodLabelId).ToList()
+                    ? sessions!.Where(s => s.PeriodLabelId == periodLabelId).ToList()
                     : null;
 
                 var groupPeriod = groupPeriods?.FirstOrDefault(gp => gp.PeriodLabelId == periodLabelId);
@@ -699,12 +822,23 @@ public class PaymentService : IPaymentService
                     if (balance <= 0) continue;
 
                     // ── referenceDate: all branches now always resolve to a valid date ─
-                    var referenceDate = ResolveReferenceDate(enrollment, periodSessions, groupPeriod);
+                    var referenceDate = ResolveReferenceDate(enrollment, periodSessions);
 
                     if (from.HasValue && referenceDate < from.Value) continue;
                     if (to.HasValue && referenceDate > to.Value) continue;
 
                     var daysSince = (int)Math.Floor((DateTime.UtcNow - referenceDate).TotalDays);
+
+                    // One definition of overdue, driven by DueDate: the invoice is late
+                    // when its due date has passed and money is still outstanding.
+                    // The old rule compared the first session date against a configurable
+                    // "overdue days" window, so the Payments page, the dashboard and the
+                    // debt list could each call the same student overdue on a different day.
+                    var earliestDue = enrollmentPeriodPayments.Min(p => p.DueDate);
+
+                    // A payment with no due date of its own falls back to the rule above.
+                    var effectiveDue = earliestDue == default(DateTime) ? referenceDate : earliestDue;
+                    var isOverdue = effectiveDue < DateTime.UtcNow;
 
                     handledDebtKeys.Add((enrollment.Id, periodLabelId));
 
@@ -725,7 +859,8 @@ public class PaymentService : IPaymentService
                         balance,
                         referenceDate,
                         daysSince,
-                        daysSince >= overdueDays));
+                        isOverdue,
+                        effectiveDue));
                 }
             }
 
@@ -772,7 +907,9 @@ public class PaymentService : IPaymentService
                     enrollment.EffectiveFee,
                     referenceDate,
                     daysSince,
-                    daysSince >= overdueDays));
+                    // No payment row means no invoice, so no due date to be late against.
+                    false,
+                    null));
             }
         }
 
@@ -820,7 +957,11 @@ public class PaymentService : IPaymentService
             return ApiResponse<PaymentResponse>.Fail("Group not found.");
 
         var groupPeriod = await _uow.GroupPeriods.GetAsync(enrollment.GroupId, payment.PeriodLabelId);
-        var expectedCount = groupPeriod?.ExpectedSessionsCount ?? group.SessionsPerMonth;
+        // Frozen at payment time: settling later must not re-split the money over a
+        // different number of sessions just because the group period was edited.
+        var expectedCount = CommissionMath.ResolveExpectedSessions(
+            payment.ExpectedSessionsCountAtPayment,
+            groupPeriod?.ExpectedSessionsCount ?? group.SessionsPerMonth);
 
         var periodLabel = await _uow.Repository<PeriodLabel>().GetByIdAsync(payment.PeriodLabelId);
 
@@ -883,6 +1024,16 @@ public class PaymentService : IPaymentService
                     : $"{payment.Notes} | Balance settled (+{req.AdditionalAmount:0.##}): {req.Notes}";
             }
             _uow.Payments.Update(payment);
+
+            // ── Receipt for the balance that just came in ─────────────────────────
+            // Dated today, not at the original PaymentDate. That is the whole point:
+            // the old code bumped AmountPaid on the original row and left its date
+            // alone, so money collected in March was filed under February and appeared
+            // in no closing at all once February was confirmed.
+            await ReceiptWriter.RecordAsync(
+                _uow, payment, req.AdditionalAmount, DateTime.UtcNow,
+                ReceiptKinds.Settle, payment.RecordedBy,
+                notes: req.Notes);
 
             await _uow.SaveChangesAsync();
             await _uow.CommitTransactionAsync();

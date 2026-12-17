@@ -20,5 +20,6 @@ public interface IDashboardService
     Task<ApiResponse<StudentSummaryResponse>> GetStudentSummaryAsync(Guid? branchId, DateTime? fromDate, DateTime? toDate);
 
     Task<ApiResponse<GroupSummaryResponse>> GetGroupSummaryAsync(Guid? branchId);
-    Task<ApiResponse<CashDrawerResponse>> GetCashDrawerAsync(Guid? branchId);
+    Task<ApiResponse<CashDrawerResponse>> GetCashDrawerAsync(
+        Guid? branchId, DateTime? from = null, DateTime? to = null, decimal? countedCash = null);
 }

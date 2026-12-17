@@ -68,8 +68,7 @@ public class DashboardService : IDashboardService
         // definition of "overdue" that doesn't match the reference-date/threshold
         // logic in GetDebtsByBranchAsync (the one the Payments page actually uses).
         // Delegate to the same source of truth instead.
-        var debtsResult = await _paymentService.GetDebtsByBranchAsync(
-            branchId ?? Guid.Empty, from, to);
+        var debtsResult = await _paymentService.GetDebtsByBranchAsync(branchId, from, to);
         var debts = debtsResult.Data ?? Enumerable.Empty<PaymentDebtResponse>();
         var overdueCount = debts.Count(d => d.IsOverdue);
 
@@ -280,7 +279,7 @@ public class DashboardService : IDashboardService
         var cashInDrawerAfterPeriod = totalCollected - periodDeductions - totalRefunds - totalCommissions;
 
         // 5. Debts/overdue query
-        var debtsResult = await _paymentService.GetDebtsByBranchAsync(branchId ?? Guid.Empty, from, to);
+        var debtsResult = await _paymentService.GetDebtsByBranchAsync(branchId, from, to);
         var debts = (debtsResult.Data ?? Enumerable.Empty<PaymentDebtResponse>()).ToList();
         if (instructorId.HasValue)
         {
@@ -479,7 +478,8 @@ public class DashboardService : IDashboardService
             .ToList();
 
         var ledgersBySession = ledgersInRange
-            .GroupBy(l => l.SessionId)
+            .Where(l => l.SessionId.HasValue)
+            .GroupBy(l => l.SessionId!.Value)
             .ToDictionary(g => g.Key, g => g.First().InstructorId);
 
         var closingSessionCounts = new Dictionary<Guid, int>();
@@ -676,59 +676,148 @@ public class DashboardService : IDashboardService
             waitingByDays, buckets, "Current"));
     }
 
-    public async Task<ApiResponse<CashDrawerResponse>> GetCashDrawerAsync(Guid? branchId)
+    public async Task<ApiResponse<CashDrawerResponse>> GetCashDrawerAsync(
+        Guid? branchId, DateTime? from = null, DateTime? to = null, decimal? countedCash = null)
     {
-        var payments = await _uow.Payments.Query()
-            .Where(p => !branchId.HasValue || p.Enrollment.Group.BranchId == branchId.Value)
-            .ToListAsync();
-        var totalIncome = payments.Sum(p => p.AmountPaid);
+        var rangeStart = from.HasValue ? AsUtc(from.Value) : (DateTime?)null;
+        var rangeEnd = to.HasValue ? AsUtc(to.Value) : (DateTime?)null;
 
-        var refunds = await _uow.Repository<RefundRecord>().Query()
-            .Include(r => r.Payment).ThenInclude(p => p.Enrollment).ThenInclude(e => e.Group)
-            .Where(r => !branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value)
-            .ToListAsync();
-        var totalRefunds = refunds.Sum(r => r.RefundAmount);
+        // ── Everything the drawer reads comes from Receipts ────────────────────
+        // One row per movement of money, dated when it moved. The old version summed
+        // Payment.AmountPaid (all time, every method mixed together) against every
+        // commission row ever written, so the number could not be counted against a
+        // physical drawer on any particular day.
+        var receiptQuery = _uow.Repository<Receipt>().Query()
+            .Include(r => r.PaymentMethod)
+            .Where(r => !branchId.HasValue || r.BranchId == branchId.Value);
 
-        var totalDeductions = (await _uow.Repository<CenterDeduction>()
-            .FindAsync(d => !branchId.HasValue || d.BranchId == branchId.Value))
+        var allReceipts = await receiptQuery
+            .Select(r => new { r.Id, r.Amount, r.CollectedAt, MethodName = r.PaymentMethod.Name })
+            .ToListAsync();
+
+        var inRange = allReceipts
+            .Where(r => (!rangeStart.HasValue || r.CollectedAt >= rangeStart.Value) &&
+                        (!rangeEnd.HasValue || r.CollectedAt <= rangeEnd.Value))
+            .ToList();
+
+        var openingBalance = rangeStart.HasValue
+            ? allReceipts.Where(r => r.CollectedAt < rangeStart.Value).Sum(r => r.Amount)
+            : 0m;
+
+        var collectedInRange = inRange.Where(r => r.Amount > 0).Sum(r => r.Amount);
+        var refundedInRange = Math.Abs(inRange.Where(r => r.Amount < 0).Sum(r => r.Amount));
+
+        // Every method stays in the total; the per-method split is what lets the cash
+        // line be counted against the physical drawer while Visa/bank stay visible.
+        var byMethod = inRange
+            .GroupBy(r => r.MethodName)
+            .Select(g => new CashDrawerMethodLine(
+                g.Key,
+                g.Where(r => r.Amount > 0).Sum(r => r.Amount),
+                Math.Abs(g.Where(r => r.Amount < 0).Sum(r => r.Amount)),
+                g.Sum(r => r.Amount)))
+            .OrderByDescending(x => x.Net)
+            .ToList();
+
+        // ── Cash out that is not a refund: deductions and paid closings ────────
+        var deductionsInRange = (await _uow.Repository<CenterDeduction>().FindAsync(d =>
+                (!branchId.HasValue || d.BranchId == branchId.Value) &&
+                (!rangeStart.HasValue || d.DeductionDate >= rangeStart.Value) &&
+                (!rangeEnd.HasValue || d.DeductionDate <= rangeEnd.Value)))
             .Sum(d => d.Amount);
 
-        var ledgers = await _uow.CommissionLedgers.Query()
-            .Where(l => !branchId.HasValue || l.Group.BranchId == branchId.Value)
-            .ToListAsync();
-        var totalCommissionNet =
-            ledgers.Where(l => !l.IsAdjustment).Sum(l => l.CommissionAmount) -
-            Math.Abs(ledgers.Where(l => l.IsAdjustment).Sum(l => l.CommissionAmount));
-
-        var closingRowIds = await _uow.Repository<GenericClosingInstructor>()
-            .Query()
-            .Where(ir => !branchId.HasValue || ir.GenericClosing.BranchId == branchId.Value)
-            .Select(ir => ir.Id)
+        var paidClosings = await _uow.GenericClosings.Query()
+            .Include(c => c.InstructorRows)
+            .Where(c => c.Status == "PAID" &&
+                        (!branchId.HasValue || c.BranchId == branchId.Value) &&
+                        (!rangeStart.HasValue || (c.PaidAt.HasValue && c.PaidAt >= rangeStart.Value)) &&
+                        (!rangeEnd.HasValue || (c.PaidAt.HasValue && c.PaidAt <= rangeEnd.Value)))
             .ToListAsync();
 
-        var totalBonuses = (await _uow.Repository<GenericClosingInstructorBonus>()
-            .FindAsync(b => closingRowIds.Contains(b.GenericClosingInstructorId)))
-            .Sum(b => b.Amount);
-        var totalSalaryDeductions = (await _uow.Repository<GenericClosingInstructorSalaryDeduction>()
-            .FindAsync(d => closingRowIds.Contains(d.GenericClosingInstructorId)))
-            .Sum(d => d.Amount);
+        var instructorPaidInRange = paidClosings
+            .SelectMany(c => c.InstructorRows)
+            .Sum(ir => ir.NetPayable);
 
-        var cashInDrawer = totalIncome - totalRefunds - totalDeductions
-            - totalCommissionNet - totalBonuses + totalSalaryDeductions;
+        var netMovement = collectedInRange - refundedInRange - deductionsInRange - instructorPaidInRange;
+        var expectedClosingBalance = openingBalance + netMovement;
 
-        var closedLedgerIds = (await _uow.Repository<GenericClosingDetail>().Query()
+        // ── Accrued obligations: owed, not yet out of the drawer ───────────────
+        // Kept separate from the cash movement on purpose. Commission is an obligation
+        // until the closing it belongs to is actually paid; subtracting it from the
+        // drawer made the expected count disagree with the physical cash.
+        var paidLedgerIds = (await _uow.Repository<GenericClosingDetail>().Query()
+                .Where(d => d.GenericClosingInstructor.GenericClosing.Status == "PAID")
                 .Select(d => d.CommissionLedgerId)
                 .ToListAsync())
             .ToHashSet();
-        var pendingCommission = ledgers
-            .Where(l => !closedLedgerIds.Contains(l.Id))
+
+        var ledgers = await _uow.CommissionLedgers.Query()
+            .Where(l => !branchId.HasValue || l.Group.BranchId == branchId.Value)
+            .Select(l => new { l.Id, l.CommissionAmount, l.IsAdjustment })
+            .ToListAsync();
+
+        var accruedCommission = ledgers
+            .Where(l => !paidLedgerIds.Contains(l.Id))
             .Sum(l => l.IsAdjustment ? -Math.Abs(l.CommissionAmount) : l.CommissionAmount);
 
-        var outstandingCount = payments.Count(p => !p.CommissionDistributionCompleted);
+        var unpaidClosingRowIds = (await _uow.Repository<GenericClosingInstructor>().Query()
+                .Where(ir => ir.GenericClosing.Status != "PAID" &&
+                             (!branchId.HasValue || ir.GenericClosing.BranchId == branchId.Value))
+                .Select(ir => ir.Id)
+                .ToListAsync())
+            .ToHashSet();
+
+        var accruedBonuses = (await _uow.Repository<GenericClosingInstructorBonus>()
+                .FindAsync(b => unpaidClosingRowIds.Contains(b.GenericClosingInstructorId)))
+            .Sum(b => b.Amount);
+
+        var accruedSalaryDeductions = (await _uow.Repository<GenericClosingInstructorSalaryDeduction>()
+                .FindAsync(d => unpaidClosingRowIds.Contains(d.GenericClosingInstructorId)))
+            .Sum(d => d.Amount);
+
+        var totalAccrued = accruedCommission + accruedBonuses - accruedSalaryDeductions;
+
+        // ── All-time totals, kept for the existing summary tiles ──────────────
+        var allTimePayments = await _uow.Payments.Query()
+            .Where(p => !branchId.HasValue || p.Enrollment.Group.BranchId == branchId.Value)
+            .Select(p => new { p.AmountPaid, p.CommissionDistributionCompleted })
+            .ToListAsync();
+
+        var totalIncomeAllTime = allTimePayments.Sum(p => p.AmountPaid);
+
+        var totalRefundsAllTime = (await _uow.Repository<RefundRecord>().Query()
+                .Where(r => !branchId.HasValue || r.Payment.Enrollment.Group.BranchId == branchId.Value)
+                .Select(r => r.RefundAmount)
+                .ToListAsync())
+            .Sum();
+
+        var totalDeductionsAllTime = (await _uow.Repository<CenterDeduction>()
+                .FindAsync(d => !branchId.HasValue || d.BranchId == branchId.Value))
+            .Sum(d => d.Amount);
+
+        var totalCommissionAllTime = ledgers
+            .Sum(l => l.IsAdjustment ? -Math.Abs(l.CommissionAmount) : l.CommissionAmount);
+
+        var totalBonusesAllTime = (await _uow.Repository<GenericClosingInstructorBonus>().GetAllAsync())
+            .Sum(b => b.Amount);
+
+        var totalSalaryDeductionsAllTime = (await _uow.Repository<GenericClosingInstructorSalaryDeduction>().GetAllAsync())
+            .Sum(d => d.Amount);
+
+        var cashInDrawerAllTime = totalIncomeAllTime - totalRefundsAllTime - totalDeductionsAllTime
+            - totalCommissionAllTime - totalBonusesAllTime + totalSalaryDeductionsAllTime;
 
         return ApiResponse<CashDrawerResponse>.Ok(new CashDrawerResponse(
-            totalIncome, totalRefunds, totalDeductions, totalCommissionNet,
-            totalBonuses, totalSalaryDeductions, cashInDrawer,
-            pendingCommission, outstandingCount, DateTime.UtcNow));
+            totalIncomeAllTime, totalRefundsAllTime, totalDeductionsAllTime, totalCommissionAllTime,
+            totalBonusesAllTime, totalSalaryDeductionsAllTime, cashInDrawerAllTime,
+            accruedCommission, allTimePayments.Count(p => !p.CommissionDistributionCompleted),
+            DateTime.UtcNow,
+            rangeStart, rangeEnd,
+            openingBalance, collectedInRange, refundedInRange,
+            deductionsInRange, instructorPaidInRange, netMovement,
+            expectedClosingBalance, countedCash,
+            countedCash.HasValue ? countedCash.Value - expectedClosingBalance : (decimal?)null,
+            byMethod,
+            accruedCommission, accruedBonuses, accruedSalaryDeductions, totalAccrued));
     }
 }

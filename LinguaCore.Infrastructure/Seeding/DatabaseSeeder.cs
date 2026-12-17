@@ -55,6 +55,11 @@ public static class DatabaseSeeder
         {
             await context.Database.MigrateAsync();
 
+            // ── 0. Money-logic schema (idempotent, safe on a live database) ───
+            // Each block is independent: one failing statement is logged and the rest
+            // still run, so a partial upgrade never stops the app from starting.
+            await EnsureMoneySchemaAsync(context, logger);
+
             // ── 1. Seed Branch from appsettings ───────────────────────────────
             // This part stays branch-specific by design: each device has its OWN
             // BranchId in appsettings.json, so each device inserts its own Branch
@@ -306,6 +311,31 @@ public static class DatabaseSeeder
         {
             logger.LogError(ex, "An error occurred during database seeding.");
             throw;
+        }
+    }
+
+    private static async Task EnsureMoneySchemaAsync(AppDbContext context, ILogger logger)
+    {
+        var blocks = new (string Name, string Sql)[]
+        {
+            ("Receipts", MoneySchemaStatements.CreateReceipts),
+            ("Payment split snapshot", MoneySchemaStatements.AddPaymentSplitColumns),
+            ("Commission recognition date", MoneySchemaStatements.AddLedgerRecognitionDate),
+            ("Closing correction columns", MoneySchemaStatements.AddClosingCorrectionColumns),
+            ("Unique payment per period", MoneySchemaStatements.UniquePaymentPerPeriod),
+        };
+
+        foreach (var (name, sql) in blocks)
+        {
+            try
+            {
+                await context.Database.ExecuteSqlRawAsync(sql);
+                logger.LogInformation("Ensured money schema: {Block}", name);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Money schema step '{Block}' failed. The app will start, but money reporting may be incomplete until this is fixed.", name);
+            }
         }
     }
 }

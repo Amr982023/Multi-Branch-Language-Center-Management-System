@@ -378,16 +378,13 @@ function GroupForm({
             max: { value: 60, message: "Max 60 sessions per month" },
           })}
         />
-        <Input
-          label="Grace Period (days)"
-          type="number"
-          defaultValue={7}
-          error={errors.gracePeriodDays?.message}
-          {...register("gracePeriodDays", {
-            valueAsNumber: true,
-            min: { value: 0, message: "Cannot be negative" },
-            max: { value: 365, message: "Max 365 days" },
-          })}
+        {/* Grace period is no longer shown: it does nothing yet. The API field still
+            exists, so the existing value (or 7 for a new group) is carried through the
+            form untouched instead of being silently reset to 0. */}
+        <input
+          type="hidden"
+          defaultValue={initial?.gracePeriodDays ?? 7}
+          {...register("gracePeriodDays", { valueAsNumber: true })}
         />
         <Input
           label="Max Capacity"

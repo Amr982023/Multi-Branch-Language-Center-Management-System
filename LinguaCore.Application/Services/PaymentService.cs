@@ -723,18 +723,10 @@ public class PaymentService : IPaymentService
         var allGroupPeriods = (await _uow.Repository<GroupPeriod>().FindAsync(gp =>
             groupIds.Contains(gp.GroupId))).ToList();
 
-        var sessionIds = allSessions.Select(s => s.Id).ToHashSet();
-        var allAttendances = (await _uow.Attendances.FindAsync(a =>
-            sessionIds.Contains(a.SessionId) &&
-            a.Status == "PRESENT" &&
-            !a.Reverted)).ToList();
-
         // 3. Lookups for O(1) access
         var sessionsByGroup = allSessions
             .GroupBy(s => s.GroupId)
             .ToDictionary(g => g.Key, g => g.ToList());
-
-        var sessionsById = allSessions.ToDictionary(s => s.Id);
 
         var enrollmentsByGroup = allEnrollments
             .GroupBy(e => e.GroupId)
@@ -748,40 +740,27 @@ public class PaymentService : IPaymentService
             .GroupBy(gp => gp.GroupId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
-        var attendancesByStudent = allAttendances
-            .GroupBy(a => a.StudentId)
-            .ToDictionary(g => g.Key, g => g.ToList());
-
         var result = new List<PaymentDebtResponse>();
         var handledDebtKeys = new HashSet<(Guid EnrollmentId, Guid PeriodLabelId)>();
 
-        DateTime? GetFirstAttendedDate(Enrollment enrollment, List<Session>? periodSessions)
+        // One rule, and one a member of staff can repeat: a payment is late when its due
+        // date has passed with money still owed. The due date is the payment's own
+        // DueDate; when that is missing, it is the later of the enrollment date and the
+        // first session date of the period.
+        //
+        // This replaced a four-step chain (first attended session, then first scheduled
+        // session, then the group period's creation date, then the enrollment date) that
+        // nobody could explain and that moved the reference date whenever attendance was
+        // edited.
+        DateTime ResolveReferenceDate(Enrollment enrollment, List<Session>? periodSessions)
         {
-            if (periodSessions is null || !periodSessions.Any()) return null;
-            if (!attendancesByStudent.TryGetValue(enrollment.StudentId, out var studentAttendances))
-                return null;
+            var enrollmentDate = enrollment.EnrollDate;
 
-            var periodSessionIds = periodSessions.Select(s => s.Id).ToHashSet();
-            return studentAttendances
-                .Where(a => periodSessionIds.Contains(a.SessionId))
-                .Select(a => sessionsById.TryGetValue(a.SessionId, out var s) ? s.ScheduledDate : (DateTime?)null)
-                .Where(dt => dt.HasValue)
-                .OrderBy(dt => dt)
-                .FirstOrDefault();
-        }
+            if (periodSessions is null || periodSessions.Count == 0)
+                return enrollmentDate;
 
-        DateTime ResolveReferenceDate(Enrollment enrollment, List<Session>? periodSessions, GroupPeriod? groupPeriod)
-        {
-            // Tier 1 — earliest attended session
-            var attended = GetFirstAttendedDate(enrollment, periodSessions);
-            if (attended.HasValue) return attended.Value;
-
-            // Tier 2 — first scheduled session of the period
-            if (periodSessions is not null && periodSessions.Any())
-                return periodSessions.OrderBy(s => s.ScheduledDate).First().ScheduledDate;
-
-            // Tier 3 — GroupPeriod creation date, or enrollment date as last resort
-            return groupPeriod?.CreatedAt ?? enrollment.EnrollDate;
+            var firstSession = periodSessions.Min(s => s.ScheduledDate);
+            return firstSession > enrollmentDate ? firstSession : enrollmentDate;
         }
 
         foreach (var group in groups)
@@ -843,7 +822,7 @@ public class PaymentService : IPaymentService
                     if (balance <= 0) continue;
 
                     // ── referenceDate: all branches now always resolve to a valid date ─
-                    var referenceDate = ResolveReferenceDate(enrollment, periodSessions, groupPeriod);
+                    var referenceDate = ResolveReferenceDate(enrollment, periodSessions);
 
                     if (from.HasValue && referenceDate < from.Value) continue;
                     if (to.HasValue && referenceDate > to.Value) continue;
@@ -856,7 +835,10 @@ public class PaymentService : IPaymentService
                     // "overdue days" window, so the Payments page, the dashboard and the
                     // debt list could each call the same student overdue on a different day.
                     var earliestDue = enrollmentPeriodPayments.Min(p => p.DueDate);
-                    var isOverdue = earliestDue < DateTime.UtcNow;
+
+                    // A payment with no due date of its own falls back to the rule above.
+                    var effectiveDue = earliestDue == default(DateTime) ? referenceDate : earliestDue;
+                    var isOverdue = effectiveDue < DateTime.UtcNow;
 
                     handledDebtKeys.Add((enrollment.Id, periodLabelId));
 
@@ -878,7 +860,7 @@ public class PaymentService : IPaymentService
                         referenceDate,
                         daysSince,
                         isOverdue,
-                        earliestDue));
+                        effectiveDue));
                 }
             }
 

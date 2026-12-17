@@ -6,6 +6,7 @@ using LinguaCore.Infrastructure;
 using LinguaCore.Infrastructure.Data;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace LinguaCore.Tests;
 
@@ -49,6 +50,11 @@ public sealed class TestWorld : IDisposable
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(name ?? Guid.NewGuid().ToString())
+            // The services wrap their writes in a transaction. The in-memory store has
+            // no transactions and reports that as an error by default; every other part
+            // of the pipeline behaves the same, so ignoring it keeps the services under
+            // test unchanged rather than making them transaction-free just for tests.
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options;
 
         Context = new AppDbContext(options);

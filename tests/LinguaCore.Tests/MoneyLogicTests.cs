@@ -374,6 +374,36 @@ public class MoneyLogicTests
         Assert.False(row.IsOverdue);
     }
 
+    // ── Fallback rule when a payment has no due date of its own ───────────────
+
+    [Fact]
+    public async Task A_payment_with_no_due_date_falls_back_to_the_later_of_enrollment_and_first_session()
+    {
+        using var world = new TestWorld().WithGroup();
+        world.AddSession(1, scheduled: new DateTime(2026, 1, 5, 9, 0, 0, DateTimeKind.Utc));
+        await world.TakePaymentAsync(1000m, amountDue: 2400m, dueDate: default(DateTime));
+
+        var debts = await world.Payments.GetDebtsByBranchAsync(world.BranchId);
+        var row = Assert.Single(debts.Data!);
+
+        // Enrollment was 2026-01-01, first session 2026-01-05: the later one wins.
+        Assert.Equal(new DateTime(2026, 1, 5, 9, 0, 0, DateTimeKind.Utc), row.DueDate);
+        Assert.True(row.IsOverdue);
+    }
+
+    [Fact]
+    public async Task A_payment_with_no_due_date_and_a_future_first_session_is_not_overdue()
+    {
+        using var world = new TestWorld().WithGroup();
+        world.AddSession(1, scheduled: DateTime.UtcNow.AddDays(30));
+        await world.TakePaymentAsync(1000m, amountDue: 2400m, dueDate: default(DateTime));
+
+        var debts = await world.Payments.GetDebtsByBranchAsync(world.BranchId);
+        var row = Assert.Single(debts.Data!);
+
+        Assert.False(row.IsOverdue);
+    }
+
     // ── Item 14: null means every branch ──────────────────────────────────────
 
     [Fact]

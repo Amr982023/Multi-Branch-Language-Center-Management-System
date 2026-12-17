@@ -1237,35 +1237,15 @@ export default function Payments() {
                 </h3>
 
                 <p className="mb-2 text-gray-700 dark:text-gray-300">
-                  The period start date is determined using the following
-                  priority:
+                  A payment is <strong>overdue</strong> when its{" "}
+                  <strong>due date</strong> has passed and money is still
+                  outstanding.
                 </p>
 
-                <ol className="list-decimal ml-5 space-y-1 text-gray-700 dark:text-gray-300">
-                  <li>
-                    Student's <strong>first attended session</strong> (Present
-                    and not reverted) within the selected period.
-                  </li>
-                  <li>
-                    If no attendance exists, the system uses the{" "}
-                    <strong>first scheduled session</strong> for that period and
-                    group.
-                  </li>
-                  <li>
-                    If no sessions exist, the system falls back to the{" "}
-                    <strong>Group Period creation date</strong>.
-                  </li>
-                  <li>
-                    If no Group Period exists, the{" "}
-                    <strong>Enrollment Date</strong> is used as the final
-                    fallback.
-                  </li>
-                </ol>
-
-                <p className="mt-3 text-gray-700 dark:text-gray-300">
-                  For enrollments with <strong>Pending</strong> status,
-                  calculation starts from the student's{" "}
-                  <strong>first attendance date</strong>.
+                <p className="text-gray-700 dark:text-gray-300">
+                  If a payment has <strong>no due date</strong>, the due date is
+                  taken as the later of the <strong>enrollment date</strong> and
+                  the <strong>first session date</strong> of that period.
                 </p>
               </div>
 

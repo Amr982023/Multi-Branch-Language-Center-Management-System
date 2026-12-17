@@ -17,7 +17,7 @@ public record CreateRoleRequest(Guid BranchId, string Name, string? Permissions)
 public record UpdateLanguageRequest(Guid Id, string Name, IEnumerable<Guid> LevelIds);
 
 // UpdateLevelRequest.cs
-public record UpdateLevelRequest(Guid Id, string Code, int DisplayOrder);
+public record UpdateLevelRequest(Guid Id, string Code, int DisplayOrder, decimal? PassPercentage = null);
 
 // UpdateGoalRequest.cs
 public record UpdateGoalRequest(Guid Id, string Name);
@@ -39,7 +39,7 @@ public record UpdateZoomAccountRequest(Guid Id, string AccountEmail, string Disp
 
 // UpdateRoleRequest.cs
 public record UpdateRoleRequest(Guid Id, string Name, string Permissions);
-public record CreateLevelRequest(Guid BranchId, string Code, int DisplayOrder);
+public record CreateLevelRequest(Guid BranchId, string Code, int DisplayOrder, decimal? PassPercentage = null);
 
 
 public record UpdatePeriodLabelRequest(Guid Id, string Name, string? Description);

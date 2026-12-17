@@ -95,6 +95,9 @@ export const examsApi = {
   create: (data) => api.post("/exams", data),
   getRankingByExam: (examId) => api.get(`/exams/${examId}/ranking`),
   addResult: (data) => api.post("/exams/result", data),
+  correctResult: (data) => api.put("/exams/result", data),
+  deleteResult: (examResultId, reason) =>
+    api.delete(`/exams/result/${examResultId}`, { params: { reason } }),
   issueCertificate: (examResultId) =>
     api.post(`/exams/${examResultId}/certificate`),
   update: (data) => api.put("/exams", data),

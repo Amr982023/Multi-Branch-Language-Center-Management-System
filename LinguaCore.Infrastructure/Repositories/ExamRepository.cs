@@ -22,8 +22,10 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
         => await _context.ExamResults
             .AsNoTracking()
             .Include(r => r.Student).ThenInclude(s => s.Person)
-            .Where(r => r.ExamId == examId)
+            .Include(r => r.Certificate)
+            .Where(r => r.ExamId == examId && !r.IsVoided)
             .OrderByDescending(r => r.MarksObtained)
+            .ThenBy(r => r.AttemptNumber)
             .ToListAsync();
 
     public async Task<IEnumerable<ExamResult>> GetResultsByStudentAsync(Guid studentId)
@@ -32,7 +34,8 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
             .AsSplitQuery()
             .Include(r => r.Exam).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(r => r.Exam).ThenInclude(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
-            .Where(r => r.StudentId == studentId)
+            .Include(r => r.Certificate)
+            .Where(r => r.StudentId == studentId && !r.IsVoided)
             .OrderByDescending(r => r.RecordedAt)
             .ToListAsync();
 
@@ -42,7 +45,7 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
             .AsSplitQuery()
             .Include(r => r.Student).ThenInclude(s => s.Person)
             .Include(r => r.Exam)
-            .Where(r => r.Exam.GroupId == groupId)
+            .Where(r => !r.IsVoided && r.Exam.GroupId == groupId)
             .OrderByDescending(r => r.MarksObtained)
             .ToListAsync();
 
@@ -50,7 +53,8 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
     => await _context.ExamResults
         .AsNoTracking()
         .Include(r => r.Student).ThenInclude(s => s.Person)
-        .Where(r => r.ExamId == examId)
+        .Include(r => r.Exam)
+        .Where(r => r.ExamId == examId && !r.IsVoided)
         .OrderByDescending(r => r.MarksObtained)
         .ToListAsync();
 
@@ -73,13 +77,22 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
         if (isFinalExam.HasValue) query = query.Where(e => e.IsFinalExam == isFinalExam.Value);
         if (month.HasValue) query = query.Where(e => e.ExamDate.Month == month.Value);
         if (year.HasValue) query = query.Where(e => e.ExamDate.Year == year.Value);
-        if (resultFilter == "passed") query = query.Where(e => e.ExamResults.Any(r => r.Passed));
-        if (resultFilter == "failed") query = query.Where(e => e.ExamResults.Any(r => !r.Passed));
+
+        // The two filters are disjoint on purpose: an exam is "all passed" only when no
+        // student failed it, and "has a failure" as soon as one did. Mixed exams used to
+        // match both, so the two counts added up to more than the list they filter.
+        if (resultFilter == "passed")
+            query = query.Where(e =>
+                e.ExamResults.Any(r => !r.IsVoided && r.Passed) &&
+                !e.ExamResults.Any(r => !r.IsVoided && !r.Passed));
+        if (resultFilter == "failed")
+            query = query.Where(e => e.ExamResults.Any(r => !r.IsVoided && !r.Passed));
 
         var total = await query.CountAsync();
 
         var items = await query
             .AsSplitQuery()
+            .Include(e => e.ExamResults)
             .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Language)
             .Include(e => e.Group).ThenInclude(g => g.LanguageLevel).ThenInclude(ll => ll.Level)
             .OrderByDescending(e => e.CreatedAt)
@@ -113,8 +126,13 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
             .ToListAsync();
     }
 
-    // ?? NEW: server-side aggregated branch-wide ranking — full list, unpaginated.
+    // ?? NEW: server-side aggregated branch-wide ranking ï¿½ full list, unpaginated.
     // See interface doc comment for why pagination/ranking live in the service. ??
+    //
+    // Two levels of grouping on purpose: the inner one takes each student's best
+    // attempt on each exam (so a retake never counts as a second exam), the outer one
+    // averages those bests. Every number is a percentage of that exam's own total, so a
+    // quiz out of 20 and a final out of 100 finally compare fairly.
     public async Task<IEnumerable<RankingAggregateRow>> GetRankingAsync(
      Guid branchId,
      Guid? examId = null,
@@ -124,7 +142,7 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
     {
         var query = _context.ExamResults
             .AsNoTracking()
-            .Where(r => r.Exam.Group.BranchId == branchId);
+            .Where(r => !r.IsVoided && r.Exam.Group.BranchId == branchId);
 
         if (examId.HasValue)
         {
@@ -143,31 +161,34 @@ public class ExamRepository : GenericRepository<Exam>, IExamRepository
         }
 
         // Step 1: let SQL do the grouping/aggregation into a plain anonymous type
-        var grouped = await query
-            .GroupBy(r => new { r.StudentId, r.Student.Person.FirstName, r.Student.Person.LastName })
+        var perExam = await query
+            .GroupBy(r => new { r.StudentId, r.Student.Person.FirstName, r.Student.Person.LastName, r.ExamId })
             .Select(g => new
             {
                 g.Key.StudentId,
                 g.Key.FirstName,
                 g.Key.LastName,
-                TotalMarks = g.Sum(x => x.MarksObtained),
-                AverageMark = g.Average(x => x.MarksObtained),
-                BestMark = g.Max(x => x.MarksObtained),
-                ExamCount = g.Count(),
+                g.Key.ExamId,
+                BestPercent = g.Max(x => x.Exam.TotalMarks > 0
+                    ? x.MarksObtained / x.Exam.TotalMarks * 100m
+                    : 0m),
+                Attempts = g.Count(),
                 AnyPassed = g.Max(x => x.Passed ? 1 : 0)
             })
-            .OrderByDescending(x => x.AverageMark)
-            .ThenByDescending(x => x.BestMark)
             .ToListAsync();
 
-        // Step 2: build the record in memory — cheap, no translation involved
-        return grouped.Select(x => new RankingAggregateRow(
-            x.StudentId,
-            x.FirstName + " " + x.LastName,
-            x.TotalMarks,
-            x.AverageMark,
-            x.BestMark,
-            x.ExamCount,
-            x.AnyPassed == 1));
+        // Step 2: build the record in memory ï¿½ cheap, no translation involved
+        return perExam
+            .GroupBy(x => new { x.StudentId, x.FirstName, x.LastName })
+            .Select(g => new RankingAggregateRow(
+                g.Key.StudentId,
+                g.Key.FirstName + " " + g.Key.LastName,
+                decimal.Round(
+                    g.Average(x => decimal.Round(x.BestPercent, 2, MidpointRounding.AwayFromZero)),
+                    2, MidpointRounding.AwayFromZero),
+                decimal.Round(g.Max(x => x.BestPercent), 2, MidpointRounding.AwayFromZero),
+                g.Count(),
+                g.Sum(x => x.Attempts),
+                g.Any(x => x.AnyPassed == 1)));
     }
 }

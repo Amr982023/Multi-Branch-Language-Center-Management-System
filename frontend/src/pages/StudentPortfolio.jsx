@@ -560,8 +560,9 @@ export default function StudentPortfolio() {
             },
             {
               label: "Exams Taken",
-              value: examResults.length,
-              sub: "attempts",
+              // One exam counts once; a retake is not a second exam.
+              value: new Set(examResults.map((r) => r.examId)).size,
+              sub: "exams",
               color: "text-purple-600",
             },
             {

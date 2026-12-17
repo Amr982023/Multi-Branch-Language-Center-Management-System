@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import toast from "react-hot-toast";
@@ -32,6 +32,7 @@ import {
   RotateCcw,
   Trophy,
   Pencil,
+  Trash2,
   ArrowUpDown,
   Search,
   ChevronLeft,
@@ -192,12 +193,25 @@ function StudentSearchPicker({ students = [], value, onChange, error }) {
 }
 
 // ── ExamForm ──────────────────────────────────────────────────────────────────
-function ExamForm({ initial, onSubmit, loading, groups = [] }) {
+function ExamForm({ initial, onSubmit, loading, groups = [], levels = [] }) {
   const {
     register,
     handleSubmit,
+    watch,
+    setValue,
     formState: { errors },
   } = useForm({ defaultValues: initial });
+
+  // A new exam starts from the level's pass mark and can still be typed over.
+  const selectedGroup = groups.find((g) => g.id === watch("groupId"));
+  const levelDefault = levels.find(
+    (l) => l.id === selectedGroup?.levelId,
+  )?.passPercentage;
+
+  useEffect(() => {
+    if (!initial?.id && levelDefault != null)
+      setValue("passPercentage", levelDefault);
+  }, [levelDefault, initial?.id, setValue]);
 
   const handleValid = (data) => onSubmit(data);
   const handleInvalid = () =>
@@ -246,18 +260,25 @@ function ExamForm({ initial, onSubmit, loading, groups = [] }) {
             max: { value: 10000, message: "Too high" },
           })}
         />
-        <Input
-          label="Pass % *"
-          type="number"
-          step="0.01"
-          error={errors.passPercentage?.message}
-          {...register("passPercentage", {
-            required: "Pass percentage is required",
-            valueAsNumber: true,
-            min: { value: 1, message: "Must be at least 1%" },
-            max: { value: 100, message: "Cannot exceed 100%" },
-          })}
-        />
+        <div>
+          <Input
+            label="Pass % *"
+            type="number"
+            step="0.01"
+            error={errors.passPercentage?.message}
+            {...register("passPercentage", {
+              required: "Pass percentage is required",
+              valueAsNumber: true,
+              min: { value: 0, message: "Cannot be negative" },
+              max: { value: 100, message: "Cannot exceed 100%" },
+            })}
+          />
+          {levelDefault != null && (
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+              Level default: {levelDefault}%
+            </p>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -301,19 +322,59 @@ function ExamForm({ initial, onSubmit, loading, groups = [] }) {
 }
 
 // ── ResultForm ────────────────────────────────────────────────────────────────
-function ResultForm({ examId, exam, onSubmit, loading, students = [] }) {
+// One form for the three ways a mark changes: a new mark, a correction of an
+// existing one, and a retake. The reason is required for a correction and for a
+// delete, and it is stored on the row.
+function ResultForm({
+  mode = "add",
+  exam,
+  result,
+  students = [],
+  onSubmit,
+  loading,
+}) {
   const {
     register,
     handleSubmit,
-    watch,
-    setValue,
     formState: { errors },
-  } = useForm();
-  const studentId = watch("studentId");
+  } = useForm({
+    defaultValues:
+      mode === "add"
+        ? { marksObtained: "", isRetake: false, reason: "" }
+        : { marksObtained: result?.marksObtained ?? "", reason: "" },
+  });
+  const [studentId, setStudentId] = useState("");
   const totalMarks = exam?.totalMarks ?? 0;
+  const isAdd = mode === "add";
 
-  const handleValid = (d) =>
-    onSubmit({ ...d, examId, marksObtained: parseFloat(d.marksObtained) });
+  const handleValid = (d) => {
+    const marks = Number(d.marksObtained);
+    if (isAdd) {
+      if (!studentId) {
+        toast.error("Please select a student");
+        return;
+      }
+      onSubmit({
+        examId: exam.id,
+        studentId,
+        marksObtained: marks,
+        isRetake: !!d.isRetake,
+        retakeReason: d.reason || null,
+      });
+      return;
+    }
+    if (mode === "correct") {
+      onSubmit({ id: result.id, marksObtained: marks, reason: d.reason });
+      return;
+    }
+    onSubmit({
+      examId: exam.id,
+      studentId: result.studentId,
+      marksObtained: marks,
+      isRetake: true,
+      retakeReason: d.reason,
+    });
+  };
   const handleInvalid = () =>
     toast.error("Please fix the highlighted fields before submitting.");
 
@@ -322,16 +383,24 @@ function ResultForm({ examId, exam, onSubmit, loading, students = [] }) {
       onSubmit={handleSubmit(handleValid, handleInvalid)}
       className="space-y-3"
     >
-      <StudentSearchPicker
-        students={students}
-        value={studentId ?? ""}
-        onChange={(id) => setValue("studentId", id, { shouldValidate: true })}
-        error={errors.studentId?.message}
-      />
-      <input
-        type="hidden"
-        {...register("studentId", { required: "Please select a student" })}
-      />
+      {isAdd ? (
+        <StudentSearchPicker
+          students={students}
+          value={studentId}
+          onChange={setStudentId}
+        />
+      ) : (
+        <div className="p-2.5 border rounded-lg bg-gray-50 dark:bg-gray-900">
+          <p className="text-sm font-medium dark:text-gray-100">
+            {result?.studentName}
+          </p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Attempt {result?.attemptNumber} · {result?.marksObtained}/
+            {exam?.totalMarks}
+            {mode === "retake" ? " · this becomes a new attempt" : ""}
+          </p>
+        </div>
+      )}
 
       <Input
         label={`Marks Obtained * ${totalMarks ? `(max: ${totalMarks})` : ""}`}
@@ -351,22 +420,31 @@ function ResultForm({ examId, exam, onSubmit, loading, students = [] }) {
         })}
       />
 
-      <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
-        <input type="checkbox" className="rounded" {...register("isRetake")} />
-        Retake
-      </label>
+      {isAdd && (
+        <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
+          <input type="checkbox" className="rounded" {...register("isRetake")} />
+          Retake of an earlier attempt
+        </label>
+      )}
 
-      <Input
-        label="Retake Reason"
-        error={errors.retakeReason?.message}
-        {...register("retakeReason", {
-          maxLength: { value: 300, message: "Max 300 characters" },
-        })}
-      />
+      {!isAdd && (
+        <Input
+          label="Reason *"
+          error={errors.reason?.message}
+          {...register("reason", {
+            required: "A reason is required",
+            maxLength: { value: 300, message: "Max 300 characters" },
+          })}
+        />
+      )}
 
       <div className="flex justify-end pt-2">
         <Button type="submit" loading={loading}>
-          Save Result
+          {mode === "correct"
+            ? "Save Correction"
+            : mode === "retake"
+              ? "Save Retake"
+              : "Save Result"}
         </Button>
       </div>
     </form>
@@ -378,6 +456,10 @@ function ExamDetail({ exam, onClose, branchId }) {
   const qc = useQueryClient();
   const [tab, setTab] = useState("results");
   const [addResult, setAddResult] = useState(false);
+  const [correcting, setCorrecting] = useState(null);
+  const [retaking, setRetaking] = useState(null);
+  const [voiding, setVoiding] = useState(null);
+  const [voidReason, setVoidReason] = useState("");
   const [marksSort, setMarksSort] = useState("desc"); // "desc" | "asc"
 
   const { data: resData, refetch } = useQuery({
@@ -388,7 +470,7 @@ function ExamDetail({ exam, onClose, branchId }) {
     refetchOnMount: false,
     refetchOnReconnect: false,
   });
-  const { data: rankData } = useQuery({
+  const { data: rankData, refetch: refetchRanking } = useQuery({
     queryKey: ["ranking-exam", exam.id],
     queryFn: () => examsApi.getRankingByExam(exam.id),
     staleTime: Infinity,
@@ -415,39 +497,49 @@ function ExamDetail({ exam, onClose, branchId }) {
     refetchOnReconnect: false,
   });
 
-  const enrolledStudents = useMemo(() => {
+  // Who the exam is expected to cover: the group's open enrollments.
+  const activeEnrollments = useMemo(() => {
     const enrollments = enrRes?.data?.data || [];
+    return enrollments.filter(
+      (e) =>
+        !["DROPPED", "COMPLETED", "EXITED_REFUNDED", "CANCELLED"].includes(
+          e.status,
+        ),
+    );
+  }, [enrRes]);
+
+  // The picker is for a mark that does not exist yet. A student who already has a
+  // mark is corrected or retaken from their row, so a typo is never "fixed" by
+  // adding a second attempt.
+  const enrolledStudents = useMemo(() => {
     const allStudents = studentsRes?.data?.data || [];
     const existingResults = resData?.data?.data || [];
-    const activeIds = new Set(
-      enrollments
-        .filter(
-          (e) =>
-            !["DROPPED", "COMPLETED", "EXITED_REFUNDED", "CANCELLED"].includes(
-              e.status,
-            ),
-        )
-        .map((e) => e.studentId),
-    );
-    const passedIds = new Set(
-      existingResults.filter((r) => r.passed).map((r) => r.studentId),
-    );
+    const activeIds = new Set(activeEnrollments.map((e) => e.studentId));
+    const markedIds = new Set(existingResults.map((r) => r.studentId));
     return allStudents.filter(
-      (s) => activeIds.has(s.id) && !passedIds.has(s.id),
+      (s) => activeIds.has(s.id) && !markedIds.has(s.id),
     );
-  }, [enrRes, studentsRes, resData]);
+  }, [activeEnrollments, studentsRes, resData]);
+
+  const refreshAfterMarkChange = () => {
+    refetch();
+    refetchRanking();
+    qc.invalidateQueries(["exams"]);
+    qc.invalidateQueries(["exams-count"]);
+    qc.invalidateQueries(["exams-count-total"]);
+    qc.invalidateQueries(["exams-count-final"]);
+    qc.invalidateQueries(["exams-count-regular"]);
+    qc.invalidateQueries(["exam-ranking"]);
+    qc.invalidateQueries(["exam-options"]);
+  };
 
   const resultMut = useMutation({
     mutationFn: (d) => examsApi.addResult(d),
     onSuccess: (res) => {
       toast.success("Result saved");
-      refetch();
-      // The main Exams list shows PassedCount/FailedCount and the branch-wide
-      // Rankings tab aggregates over results — both are now stale.
-      qc.invalidateQueries(["exams"]);
-      qc.invalidateQueries(["exams-count"]);
-      qc.invalidateQueries(["exam-ranking"]);
+      refreshAfterMarkChange();
       setAddResult(false);
+      setRetaking(null);
       const resultId = res?.data?.data?.id;
       const passed = res?.data?.data?.passed;
       const certificateId = res?.data?.data?.certificateId;
@@ -461,6 +553,36 @@ function ExamDetail({ exam, onClose, branchId }) {
     onError: (e) => toast.error(e.response?.data?.message || "Error"),
   });
 
+  const correctMut = useMutation({
+    mutationFn: (d) => examsApi.correctResult(d),
+    onSuccess: () => {
+      toast.success("Mark corrected");
+      setCorrecting(null);
+      refreshAfterMarkChange();
+    },
+    onError: (e) => toast.error(e.response?.data?.message || "Error"),
+  });
+
+  const voidMut = useMutation({
+    mutationFn: ({ id, reason }) => examsApi.deleteResult(id, reason),
+    onSuccess: () => {
+      toast.success("Mark deleted");
+      setVoiding(null);
+      setVoidReason("");
+      refreshAfterMarkChange();
+    },
+    onError: (e) => toast.error(e.response?.data?.message || "Error"),
+  });
+
+  const issueCertMut = useMutation({
+    mutationFn: (resultId) => examsApi.issueCertificate(resultId),
+    onSuccess: () => {
+      toast.success("Certificate issued");
+      refreshAfterMarkChange();
+    },
+    onError: (e) => toast.error(e.response?.data?.message || "Error"),
+  });
+
   const results = useMemo(() => {
     const list = resData?.data?.data || [];
     const sorted = [...list].sort((a, b) => b.marksObtained - a.marksObtained);
@@ -469,6 +591,8 @@ function ExamDetail({ exam, onClose, branchId }) {
   const rankings = rankData?.data?.data || [];
   const passed = results.filter((r) => r.passed).length;
   const failed = results.filter((r) => !r.passed).length;
+  const expected = activeEnrollments.length;
+  const unmarked = Math.max(expected - results.length, 0);
 
   return (
     <Modal open onClose={onClose} title={`${exam.title} — Details`} size="xl">
@@ -491,17 +615,24 @@ function ExamDetail({ exam, onClose, branchId }) {
         ))}
       </div>
 
-      <div className="flex gap-3 mb-3">
+      <div className="flex flex-wrap items-center gap-3 mb-3">
         <span className="text-sm text-green-600 font-medium">
           ✓ {passed} passed
         </span>
         <span className="text-sm text-red-500 font-medium">
           ✗ {failed} failed
         </span>
+        {expected > 0 && (
+          <span className="text-sm text-gray-500 dark:text-gray-400">
+            {results.length} of {expected} marked
+            {unmarked > 0 ? ` · ${unmarked} still missing` : ""}
+          </span>
+        )}
         <Button
           variant="secondary"
           icon={Plus}
           onClick={() => setAddResult(true)}
+          disabled={enrolledStudents.length === 0}
           className="ml-auto"
         >
           Add Result
@@ -542,6 +673,11 @@ function ExamDetail({ exam, onClose, branchId }) {
                 render: (r) => `${r.marksObtained}/${exam.totalMarks}`,
               },
               {
+                key: "percentage",
+                label: "%",
+                render: (r) => `${r.percentage}%`,
+              },
+              {
                 key: "passed",
                 label: "Result",
                 render: (r) => (
@@ -557,9 +693,56 @@ function ExamDetail({ exam, onClose, branchId }) {
               },
               { key: "attemptNumber", label: "Attempt" },
               {
-                key: "isRetake",
-                label: "Retake",
-                render: (r) => (r.isRetake ? "Yes" : "—"),
+                key: "certificateSerialNumber",
+                label: "Certificate",
+                render: (r) =>
+                  r.certificateSerialNumber ? (
+                    <span className="text-xs font-mono">
+                      {r.certificateSerialNumber.slice(0, 8)}…
+                    </span>
+                  ) : exam.isFinalExam && r.passed ? (
+                    <button
+                      type="button"
+                      onClick={() => issueCertMut.mutate(r.id)}
+                      className="text-xs text-primary-700 dark:text-primary-400 hover:underline"
+                    >
+                      Issue certificate
+                    </button>
+                  ) : (
+                    "—"
+                  ),
+              },
+              {
+                key: "actions",
+                label: "",
+                render: (r) => (
+                  <div className="flex items-center gap-1">
+                    <button
+                      title="Correct this mark"
+                      onClick={() => setCorrecting(r)}
+                      className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded text-gray-500 dark:text-gray-400"
+                    >
+                      <Pencil size={14} />
+                    </button>
+                    <button
+                      title="Record a retake"
+                      onClick={() => setRetaking(r)}
+                      className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded text-gray-500 dark:text-gray-400"
+                    >
+                      <RotateCcw size={14} />
+                    </button>
+                    <button
+                      title="Delete this mark"
+                      onClick={() => {
+                        setVoiding(r);
+                        setVoidReason("");
+                      }}
+                      className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded text-red-500"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ),
               },
               {
                 key: "whatsapp",
@@ -576,7 +759,7 @@ function ExamDetail({ exam, onClose, branchId }) {
                         onSend={() => notificationsApi.failedExamWhatsApp(r.id)}
                       />
                     )}
-                    {r.passed && r.certificateId && (
+                    {r.certificateId && (
                       <WaButton
                         label="Send certificate"
                         onSend={() =>
@@ -604,7 +787,7 @@ function ExamDetail({ exam, onClose, branchId }) {
                         onSend={() => notificationsApi.failedExamGmail(r.id)}
                       />
                     )}
-                    {r.passed && r.certificateId && (
+                    {r.certificateId && (
                       <GmailButton
                         label="Send certificate"
                         onSend={() =>
@@ -624,28 +807,48 @@ function ExamDetail({ exam, onClose, branchId }) {
       )}
 
       {tab === "ranking" && (
-        <Table
-          columns={[
-            {
-              key: "rank",
-              label: "Rank",
-              render: (r) => (
-                <span className="font-bold text-primary-900 dark:text-primary-400">
-                  #{r.rank}
-                </span>
-              ),
-            },
-            { key: "studentName", label: "Student" },
-            { key: "totalMarks", label: "Total Marks" },
-            {
-              key: "averageMark",
-              label: "Avg",
-              render: (r) => r.averageMark?.toFixed(1),
-            },
-            { key: "examsCount", label: "Exams" },
-          ]}
-          data={rankings}
-        />
+        <>
+          <p className="mt-3 mb-2 text-xs text-gray-500 dark:text-gray-400">
+            Ranked on each student&apos;s best attempt, as a percentage of the
+            paper. Equal scores share a rank.
+          </p>
+          <Table
+            columns={[
+              {
+                key: "rank",
+                label: "Rank",
+                render: (r) => <RankingMedal rank={r.rank} />,
+              },
+              { key: "studentName", label: "Student" },
+              {
+                key: "bestPercent",
+                label: "Best %",
+                render: (r) => `${r.bestPercent}%`,
+              },
+              {
+                key: "averagePercent",
+                label: "Avg %",
+                render: (r) => `${r.averagePercent}%`,
+              },
+              { key: "attempts", label: "Attempts" },
+              {
+                key: "passed",
+                label: "Result",
+                render: (r) => (
+                  <Badge
+                    label={r.passed ? "PASSED" : "NOT PASSED"}
+                    color={
+                      r.passed
+                        ? "bg-green-100 text-green-800"
+                        : "bg-gray-100 text-gray-600"
+                    }
+                  />
+                ),
+              },
+            ]}
+            data={rankings}
+          />
+        </>
       )}
 
       <Modal
@@ -655,12 +858,75 @@ function ExamDetail({ exam, onClose, branchId }) {
         size="sm"
       >
         <ResultForm
-          examId={exam.id}
           exam={exam}
           students={enrolledStudents}
           onSubmit={resultMut.mutate}
           loading={resultMut.isPending}
         />
+      </Modal>
+
+      <Modal
+        open={!!correcting}
+        onClose={() => setCorrecting(null)}
+        title="Correct a mark"
+        size="sm"
+      >
+        <ResultForm
+          mode="correct"
+          exam={exam}
+          result={correcting}
+          onSubmit={correctMut.mutate}
+          loading={correctMut.isPending}
+        />
+      </Modal>
+
+      <Modal
+        open={!!retaking}
+        onClose={() => setRetaking(null)}
+        title="Record a retake"
+        size="sm"
+      >
+        <ResultForm
+          mode="retake"
+          exam={exam}
+          result={retaking}
+          onSubmit={resultMut.mutate}
+          loading={resultMut.isPending}
+        />
+      </Modal>
+
+      <Modal
+        open={!!voiding}
+        onClose={() => setVoiding(null)}
+        title="Delete a mark"
+        size="sm"
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-gray-600 dark:text-gray-400">
+            {voiding?.studentName} · {voiding?.marksObtained}/
+            {exam.totalMarks}. The mark is hidden from results and rankings and
+            the reason stays on the record.
+          </p>
+          <Input
+            label="Reason *"
+            value={voidReason}
+            onChange={(e) => setVoidReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setVoiding(null)}>
+              Cancel
+            </Button>
+            <Button
+              loading={voidMut.isPending}
+              disabled={!voidReason.trim()}
+              onClick={() =>
+                voidMut.mutate({ id: voiding.id, reason: voidReason.trim() })
+              }
+            >
+              Delete mark
+            </Button>
+          </div>
+        </div>
       </Modal>
     </Modal>
   );
@@ -847,6 +1113,16 @@ function RankingsSection({ groups = [], branchId }) {
   const totalCount = pagedData?.totalCount ?? 0;
   const totalRankPages = pagedData?.totalPages ?? 1;
 
+  // Medals follow the rank number, not the row position: two students who share
+  // first place are both gold, and nobody is handed a bronze for standing third.
+  const podium = useMemo(() => {
+    const byRank = new Map();
+    pagedRankings.forEach((r) => {
+      if (r.rank <= 3 && !byRank.has(r.rank)) byRank.set(r.rank, r);
+    });
+    return [2, 1, 3].map((rank) => byRank.get(rank)).filter(Boolean);
+  }, [pagedRankings]);
+
   const scopeLabel = useMemo(() => {
     const parts = [];
     if (appliedRankFilters.examId) {
@@ -972,48 +1248,35 @@ function RankingsSection({ groups = [], branchId }) {
           </p>
         </form>
 
-        {rankPage === 1 && pagedRankings.length >= 3 && !isLoading && (
+        {rankPage === 1 && !isLoading && podium.length > 0 && (
           <div className="px-4 pt-4 pb-2">
             <div className="flex items-end justify-center gap-3 mb-4">
-              {pagedRankings[1] && (
-                <div className="flex flex-col items-center gap-1 w-36">
-                  <span className="text-2xl">🥈</span>
-                  <p className="text-xs font-semibold text-center leading-tight dark:text-gray-200 truncate w-full text-center">
-                    {pagedRankings[1].studentName}
+              {podium.map((row) => (
+                <div
+                  key={row.studentId}
+                  className="flex flex-col items-center gap-1 w-36"
+                >
+                  <span className={row.rank === 1 ? "text-3xl" : "text-2xl"}>
+                    {row.rank === 1 ? "🥇" : row.rank === 2 ? "🥈" : "🥉"}
+                  </span>
+                  <p className="text-xs font-semibold text-center leading-tight dark:text-gray-200 truncate w-full">
+                    {row.studentName}
                   </p>
-                  <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-t-lg flex items-center justify-center h-14">
-                    <span className="text-sm font-bold text-gray-600 dark:text-gray-300">
-                      {pagedRankings[1].averageMark.toFixed(1)}
+                  <div
+                    className={`w-full rounded-t-lg flex items-center justify-center ${
+                      row.rank === 1
+                        ? "h-20 bg-amber-100 dark:bg-amber-900/40 border-2 border-amber-300 dark:border-amber-700"
+                        : row.rank === 2
+                          ? "h-14 bg-gray-200 dark:bg-gray-700"
+                          : "h-10 bg-orange-100 dark:bg-orange-900/30"
+                    }`}
+                  >
+                    <span className="text-sm font-bold text-gray-700 dark:text-gray-200">
+                      {row.averagePercent.toFixed(1)}%
                     </span>
                   </div>
                 </div>
-              )}
-              {pagedRankings[0] && (
-                <div className="flex flex-col items-center gap-1 w-36">
-                  <span className="text-3xl">🥇</span>
-                  <p className="text-xs font-semibold text-center leading-tight dark:text-gray-200 truncate w-full text-center">
-                    {pagedRankings[0].studentName}
-                  </p>
-                  <div className="w-full bg-amber-100 dark:bg-amber-900/40 border-2 border-amber-300 dark:border-amber-700 rounded-t-lg flex items-center justify-center h-20">
-                    <span className="text-base font-bold text-amber-700 dark:text-amber-400">
-                      {pagedRankings[0].averageMark.toFixed(1)}
-                    </span>
-                  </div>
-                </div>
-              )}
-              {pagedRankings[2] && (
-                <div className="flex flex-col items-center gap-1 w-36">
-                  <span className="text-2xl">🥉</span>
-                  <p className="text-xs font-semibold text-center leading-tight dark:text-gray-200 truncate w-full text-center">
-                    {pagedRankings[2].studentName}
-                  </p>
-                  <div className="w-full bg-orange-100 dark:bg-orange-900/30 rounded-t-lg flex items-center justify-center h-10">
-                    <span className="text-sm font-bold text-orange-600 dark:text-orange-400">
-                      {pagedRankings[2].averageMark.toFixed(1)}
-                    </span>
-                  </div>
-                </div>
-              )}
+              ))}
             </div>
           </div>
         )}
@@ -1042,28 +1305,28 @@ function RankingsSection({ groups = [], branchId }) {
               ),
             },
             {
-              key: "averageMark",
-              label: "Avg Mark",
+              key: "averagePercent",
+              label: "Avg %",
               render: (r) => (
                 <span className="font-medium tabular-nums">
-                  {r.averageMark.toFixed(2)}
+                  {r.averagePercent.toFixed(2)}%
                 </span>
               ),
             },
             {
-              key: "bestMark",
-              label: "Best Mark",
+              key: "bestPercent",
+              label: "Best %",
               render: (r) => (
                 <span className="tabular-nums text-green-600 dark:text-green-400">
-                  {r.bestMark}
+                  {r.bestPercent.toFixed(2)}%
                 </span>
               ),
             },
             {
-              key: "totalMarks",
-              label: "Total Marks",
+              key: "examsCount",
+              label: "Exams",
               render: (r) => (
-                <span className="tabular-nums">{r.totalMarks}</span>
+                <span className="tabular-nums">{r.examsCount}</span>
               ),
             },
             {
@@ -1170,6 +1433,17 @@ export default function Exams() {
   });
 
   const groups = grpRes?.data?.data || [];
+
+  // The level carries the default pass mark a new exam inherits.
+  const { data: lvlRes } = useQuery({
+    queryKey: ["levels"],
+    queryFn: () => lookupsApi.getLevels(),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
+    refetchOnReconnect: false,
+  });
+  const levels = lvlRes?.data?.data || [];
 
   const queryParams = {
     page,
@@ -1433,8 +1707,8 @@ export default function Exams() {
                     onChange={(e) => setDraft("resultFilter", e.target.value)}
                   >
                     <option value="">All Results</option>
-                    <option value="passed">Has Passed</option>
-                    <option value="failed">Has Failed</option>
+                    <option value="passed">All passed</option>
+                    <option value="failed">Has a failure</option>
                   </select>
                 </div>
 
@@ -1564,6 +1838,7 @@ export default function Exams() {
       >
         <ExamForm
           groups={groups}
+          levels={levels}
           onSubmit={createMut.mutate}
           loading={createMut.isPending}
           initial={
@@ -1584,6 +1859,7 @@ export default function Exams() {
         >
           <ExamForm
             groups={groups}
+            levels={levels}
             onSubmit={updateMut.mutate}
             loading={updateMut.isPending}
             initial={editInitial}

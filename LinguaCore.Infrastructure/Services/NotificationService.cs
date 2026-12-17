@@ -454,15 +454,17 @@ public class NotificationService : INotificationService
 
         if (result is null) return;
 
+        // A deleted mark is not a result the parent should be told about.
+        if (result.IsVoided) return;
+
         var studentName = PersonName(result.Student);
         var marks = $"{result.MarksObtained}/{result.Exam?.TotalMarks}";
         var examTitle = result.Exam?.Title ?? "";
 
-        // Determine pass/fail to pick the correct bilingual template
-        bool passed = result.Exam is not null &&
-                      result.MarksObtained >= (result.Exam.TotalMarks * 0.5m);
-
-        var msg = passed
+        // The stored decision is the only decision. This used to compare the mark with a
+        // hardcoded 50 percent, so a student at 58 on a 65 percent paper was told they
+        // passed while the screen, the ranking and the certificate all said failed.
+        var msg = result.Passed
             ? ExamPassedMessage(studentName, examTitle, marks)
             : ExamFailedMessage(studentName, examTitle);
 
@@ -479,7 +481,7 @@ public class NotificationService : INotificationService
             .Include(r => r.Exam)
             .FirstOrDefaultAsync(r => r.Id == examResultId);
 
-        if (result is null) return;
+        if (result is null || result.IsVoided) return;
 
         var studentName = PersonName(result.Student);
         var examTitle = result.Exam?.Title ?? "";

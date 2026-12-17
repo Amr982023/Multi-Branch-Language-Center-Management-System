@@ -60,6 +60,9 @@ public static class DatabaseSeeder
             // still run, so a partial upgrade never stops the app from starting.
             await EnsureMoneySchemaAsync(context, logger);
 
+            // -- 0b. Exam-module schema (idempotent, safe on a live database) --
+            await EnsureExamSchemaAsync(context, logger);
+
             // ── 1. Seed Branch from appsettings ───────────────────────────────
             // This part stays branch-specific by design: each device has its OWN
             // BranchId in appsettings.json, so each device inserts its own Branch
@@ -311,6 +314,31 @@ public static class DatabaseSeeder
         {
             logger.LogError(ex, "An error occurred during database seeding.");
             throw;
+        }
+    }
+
+    private static async Task EnsureExamSchemaAsync(AppDbContext context, ILogger logger)
+    {
+        var blocks = new (string Name, string Sql)[]
+        {
+            ("Level pass percentage", ExamSchemaStatements.AddLevelPassPercentage),
+            ("Exam result audit columns", ExamSchemaStatements.AddExamResultAuditColumns),
+            ("Unique attempt per exam", ExamSchemaStatements.UniqueAttemptPerExam),
+            ("Unique certificate per level", ExamSchemaStatements.UniqueCertificatePerLevel),
+            ("Unique certificate per result", ExamSchemaStatements.UniqueCertificatePerResult),
+        };
+
+        foreach (var (name, sql) in blocks)
+        {
+            try
+            {
+                await context.Database.ExecuteSqlRawAsync(sql);
+                logger.LogInformation("Ensured exam schema: {Block}", name);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Exam schema step '{Block}' failed. The app will start, but exam results and certificates may be incomplete until this is fixed.", name);
+            }
         }
     }
 

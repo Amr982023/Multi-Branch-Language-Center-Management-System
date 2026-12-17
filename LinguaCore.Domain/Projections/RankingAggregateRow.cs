@@ -1,10 +1,14 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+namespace LinguaCore.Domain.Projections;
 
-namespace LinguaCore.Domain.Projections
-{
-    public record RankingAggregateRow(Guid StudentId, string StudentName, decimal TotalMarks, decimal AverageMark, decimal BestMark, int Attempts, bool Passed);
-}
+/// <summary>
+/// One row per student for the branch-wide ranking. Every number is a percentage of
+/// the paper's own total, so a quiz out of 20 and a final out of 100 compare fairly.
+/// </summary>
+public record RankingAggregateRow(
+    Guid StudentId,
+    string StudentName,
+    decimal AveragePercent,
+    decimal BestPercent,
+    int ExamsCount,
+    int Attempts,
+    bool Passed);

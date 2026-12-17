@@ -1238,8 +1238,9 @@ export default function Payments() {
 
                 <p className="mb-2 text-gray-700 dark:text-gray-300">
                   A payment is <strong>overdue</strong> when its{" "}
-                  <strong>due date</strong> has passed and money is still
-                  outstanding.
+                  <strong>due date</strong> plus the{" "}
+                  <strong>overdue threshold</strong> set in Settings has passed
+                  and money is still outstanding.
                 </p>
 
                 <p className="text-gray-700 dark:text-gray-300">

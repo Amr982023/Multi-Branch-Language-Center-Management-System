@@ -29,9 +29,17 @@ public static class CommissionMath
     public static decimal CommissionFor(decimal gross, decimal commissionPct)
         => Math.Round(gross * commissionPct / 100m, 2, MidpointRounding.AwayFromZero);
 
-    /// <summary>Percentage to use for a payment: the frozen one, falling back to the group for legacy rows.</summary>
-    public static decimal ResolveCommissionPct(decimal paymentSnapshot, decimal groupCurrent)
-        => paymentSnapshot != 0m ? paymentSnapshot : groupCurrent;
+    /// <summary>
+    /// Percentage to use for a payment.
+    ///
+    /// A payment whose split was frozen (ExpectedSessionsCountAtPayment > 0) uses its own
+    /// percentage even when that percentage is zero — a 0% arrangement is a real
+    /// arrangement, not a missing value. Only rows taken before the split was frozen fall
+    /// back to the group's current rate.
+    /// </summary>
+    public static decimal ResolveCommissionPct(
+        decimal paymentSnapshot, int expectedSessionsAtPayment, decimal groupCurrent)
+        => expectedSessionsAtPayment > 0 ? paymentSnapshot : groupCurrent;
 
     /// <summary>
     /// Session count to use for a payment: the frozen one, falling back to the group period

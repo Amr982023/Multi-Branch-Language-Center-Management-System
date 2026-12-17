@@ -33,5 +33,4 @@ public class Payment : BaseEntity
     public User                   RecordedByUser  { get; set; } = null!;
     public PeriodLabel            PeriodLabel     { get; set; } = null!;
     public ICollection<CommissionLedger> CommissionLedgers { get; set; } = new List<CommissionLedger>();
-    public RefundRecord?          RefundRecord    { get; set; }
 }

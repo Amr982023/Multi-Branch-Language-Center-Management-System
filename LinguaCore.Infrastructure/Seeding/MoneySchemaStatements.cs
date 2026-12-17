@@ -53,7 +53,8 @@ internal static class MoneySchemaStatements
              "PaymentMethodId", "RecordedBy", "Amount", "CollectedAt", "Kind", "Notes",
              "CreatedAt", "ModifiedAt")
         SELECT
-            gen_random_uuid(), p."Id", NULL, g."BranchId", e."StudentId", e."GroupId",
+            (md5(random()::text || clock_timestamp()::text))::uuid,
+            p."Id", NULL, g."BranchId", e."StudentId", e."GroupId",
             p."PaymentMethodId", p."RecordedBy", p."AmountPaid", p."PaymentDate",
             'COLLECTION', 'Backfilled from Payment.PaymentDate', now(), now()
         FROM "Payments" p

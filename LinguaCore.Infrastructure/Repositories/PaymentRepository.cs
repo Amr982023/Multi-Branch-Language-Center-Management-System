@@ -120,11 +120,17 @@ public class PaymentRepository : GenericRepository<Payment>, IPaymentRepository
         // shrink together with the list instead of staying month-wide.
         all = ApplyFilters(all, null, languageId, levelId, null, groupId, periodLabelId, null);
 
-        var collected = all.Where(p => p.AmountPaid >= p.AmountDue);
+        // Collected means money actually received, not billed: a payment of 400 against
+        // a 1000 invoice adds 400. It used to sum only rows that were fully paid, so a
+        // partial payment added nothing and this card read 0 while the debt list on the
+        // same screen read 600 for the same student.
+        var fullyPaid = all.Where(p => p.AmountPaid >= p.AmountDue);
 
         var totalCount = await all.CountAsync();
-        var collectedCount = await collected.CountAsync();
-        var collectedTotal = await collected.SumAsync(p => p.AmountPaid);
+        // The count keeps its old meaning — rows that are fully paid — because it labels
+        // the "Fully Collected" tab, which is a filter over the list, not a total.
+        var collectedCount = await fullyPaid.CountAsync();
+        var collectedTotal = await all.SumAsync(p => p.AmountPaid);
 
         return (totalCount, collectedCount, collectedTotal);
     }

@@ -508,4 +508,36 @@ public class MoneyLogicTests
         Assert.Equal(8, CommissionMath.ResolveExpectedSessions(8, 4));
         Assert.Equal(4, CommissionMath.ResolveExpectedSessions(0, 4));
     }
+
+    // ── Collected means money received, not billed ────────────────────────────
+
+    [Fact]
+    public async Task A_partial_payment_counts_its_paid_amount_in_the_period_collected_total()
+    {
+        using var world = new TestWorld().WithGroup();
+        // Billed 1000, paid 400: the student still owes 600.
+        await world.TakePaymentAsync(400m, amountDue: 1000m);
+
+        var (totalCount, fullyPaidCount, collectedTotal) =
+            await world.Uow.Payments.GetPeriodTotalsAsync(world.BranchId, WindowStart, WindowEnd);
+
+        Assert.Equal(1, totalCount);
+        Assert.Equal(0, fullyPaidCount);     // it is not a fully paid row…
+        Assert.Equal(400m, collectedTotal);  // …but the 400 is money received
+    }
+
+    [Fact]
+    public async Task Collected_plus_outstanding_adds_up_to_what_was_billed()
+    {
+        using var world = new TestWorld().WithGroup();
+        await world.TakePaymentAsync(400m, amountDue: 1000m);
+
+        var (_, _, collectedTotal) =
+            await world.Uow.Payments.GetPeriodTotalsAsync(world.BranchId, WindowStart, WindowEnd);
+        var debt = Assert.Single((await world.Payments.GetDebtsByBranchAsync(world.BranchId)).Data!);
+
+        Assert.Equal(400m, collectedTotal);
+        Assert.Equal(600m, debt.Balance);
+        Assert.Equal(1000m, collectedTotal + debt.Balance);
+    }
 }

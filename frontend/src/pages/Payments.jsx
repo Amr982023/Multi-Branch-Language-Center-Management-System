@@ -1058,7 +1058,7 @@ export default function Payments() {
     <div className="p-6">
       <PageHeader
         title="Payments"
-        subtitle="Fully Collected · Outstanding · Overdue · Refunds"
+        subtitle="Collected · Outstanding · Overdue · Refunds"
         action={
           <Button icon={Plus} onClick={() => setModal("create")}>
             Record Payment
@@ -1069,7 +1069,7 @@ export default function Payments() {
       {/* ── Stat Cards ── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard
-          title="Fully Collected"
+          title="Collected"
           value={fmt(totalCollected)}
           color="bg-green-600"
           icon={CheckCircle}

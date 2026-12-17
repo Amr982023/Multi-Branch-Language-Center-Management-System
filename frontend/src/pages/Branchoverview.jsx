@@ -1833,9 +1833,12 @@ function PaymentsSection({ branchId }) {
   // Summary totals are now derived from the current page only. If accurate
   // 3-month totals are needed, add a small aggregate endpoint rather than
   // paging through every result client-side just to sum it.
-  const totalCollected = payments
-    .filter((p) => p.amountPaid >= p.amountDue)
-    .reduce((s, p) => s + p.amountPaid, 0);
+  //
+  // Collected = money actually received, so a partial payment counts by what was
+  // paid (400 of a 1000 invoice adds 400). The filter that used to sit here
+  // dropped every partial payment, so this card read 0 for a student who had
+  // paid 400 while the row below showed a 600 balance.
+  const totalCollected = payments.reduce((s, p) => s + p.amountPaid, 0);
   const totalOutstanding = payments
     .filter((p) => p.amountPaid < p.amountDue)
     .reduce((s, p) => s + (p.amountDue - p.amountPaid), 0);

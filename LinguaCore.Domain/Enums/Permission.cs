@@ -86,6 +86,15 @@ public enum Permission : long
     // ── Sales ─────────────────────────────────────────────────────────────────
     SalesRead = 1L << 34,
     SalesWrite = 1L << 35,
+
+    // ── Instructor profile ────────────────────────────────────────────────────
+    /// <summary>
+    /// Read one instructor's profile without the branch-wide instructor list.
+    /// Bit 36 — past the 32-bit boundary, same 1L convention as Store/Sales.
+    /// An instructor also reads their own record without this bit (see
+    /// InstructorsController.GetById); this bit is for staff who need any profile.
+    /// </summary>
+    InstructorProfileRead = 1L << 36,
 }
 
 public static class PermissionPolicies
@@ -140,6 +149,8 @@ public static class PermissionPolicies
     public const string BranchOverviewRead = Prefix + nameof(Permission.BranchOverviewRead);
 
     public const string ResourceSchedulerRead = Prefix + nameof(Permission.ResourceSchedulerRead);
+
+    public const string InstructorProfileRead = Prefix + nameof(Permission.InstructorProfileRead);
 
     // ── Store & Sales ── new
     public const string StoreRead = Prefix + nameof(Permission.StoreRead);

@@ -94,6 +94,12 @@ const PERMISSIONS = [
   { key: "store.write", label: "Store — write", bit: 8589934592 },
   { key: "sales.read", label: "Sales — read", bit: 17179869184 },
   { key: "sales.write", label: "Sales — write", bit: 34359738368 },
+  // Bit 36 — read one instructor's profile without the branch-wide list.
+  {
+    key: "instructorProfile.read",
+    label: "Instructor Profile — read",
+    bit: 68719476736,
+  },
 ];
 
 const PERM_GROUPS = [
@@ -108,6 +114,13 @@ const PERM_GROUPS = [
     keys: ["instructors.read", "instructors.write"],
     readKey: "instructors.read",
     writeKey: "instructors.write",
+  },
+  // A profile read on its own: enough to open one instructor's page, not the
+  // branch-wide instructor list.
+  {
+    label: "Instructor Profile",
+    keys: ["instructorProfile.read"],
+    readKey: "instructorProfile.read",
   },
   {
     label: "Groups",

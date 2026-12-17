@@ -104,11 +104,11 @@ export default function App() {
             }
           />
 
-          {/* Instructor Profile — Super Admin only */}
+          {/* Instructor Profile — needs its own read permission, or your own record */}
           <Route
             path="instructor-profile"
             element={
-              <PermRoute perm="isSuperAdmin">
+              <PermRoute perm="instructorProfileRead">
                 <InstructorProfile />
               </PermRoute>
             }

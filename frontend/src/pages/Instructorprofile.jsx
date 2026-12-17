@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "../context/authStore";
+import { usePermissions } from "../hooks/usePermissions";
 import {
   instructorsApi,
   groupsApi,
@@ -117,10 +118,15 @@ const statusBadge = (status) => {
 };
 
 const TABS = [
-  { key: "groups", label: "Groups", icon: BookOpen },
-  { key: "sessions", label: "Sessions", icon: CalendarDays },
-  { key: "exams", label: "Exams", icon: ClipboardList },
-  { key: "commission", label: "Commission", icon: DollarSign },
+  { key: "groups", label: "Groups", icon: BookOpen, perm: "groupsRead" },
+  { key: "sessions", label: "Sessions", icon: CalendarDays, perm: "sessionsRead" },
+  { key: "exams", label: "Exams", icon: ClipboardList, perm: "examsRead" },
+  {
+    key: "commission",
+    label: "Commission",
+    icon: DollarSign,
+    perm: "paymentsRead",
+  },
 ];
 
 // unwrap { data: [...] } envelope or plain array
@@ -643,6 +649,12 @@ function CommissionTab({ instructorId }) {
 export default function InstructorProfile() {
   const { user } = useAuthStore();
   const branchId = user?.branchId;
+  const { can } = usePermissions();
+
+  // Two ways in: a role that may list instructors picks one from the dropdown;
+  // everyone else (an instructor reading their own profile) is pinned to their
+  // own record from /instructors/me and never sees another instructor.
+  const canListInstructors = can.instructorsRead;
 
   const [selectedId, setSelectedId] = useState("");
   const [activeTab, setActiveTab] = useState("groups");
@@ -650,12 +662,37 @@ export default function InstructorProfile() {
   const { data: instructorsData, isLoading: instructorsLoading } = useQuery({
     queryKey: ["instructors-branch", branchId],
     queryFn: () => instructorsApi.getByBranch(branchId).then((r) => r.data),
-    enabled: !!branchId,
+    enabled: !!branchId && canListInstructors,
     ...NO_AUTO_REFETCH,
   });
 
-  const instructors = unwrap(instructorsData);
+  const { data: me } = useQuery({
+    queryKey: ["instructor-me"],
+    queryFn: () => instructorsApi.getMe().then((r) => r.data?.data ?? null),
+    enabled: !canListInstructors,
+    ...NO_AUTO_REFETCH,
+  });
+
+  const instructors = canListInstructors
+    ? unwrap(instructorsData)
+    : me
+      ? [me]
+      : [];
   const selected = instructors.find((i) => i.id === selectedId);
+
+  useEffect(() => {
+    if (!canListInstructors && me?.id) setSelectedId(me.id);
+  }, [canListInstructors, me?.id]);
+
+  // Only the tabs this role can actually read are shown, so a self-only
+  // profile never renders four panels that would 403.
+  const tabs = TABS.filter((t) => can[t.perm]);
+  const tabKeys = tabs.map((t) => t.key).join(",");
+
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some((t) => t.key === activeTab))
+      setActiveTab(tabs[0].key);
+  }, [tabKeys, activeTab]);
 
   // ── Lightweight counts for the stat cards ─────────────────────────────────
   // Instead of loading every group for this instructor just to count them,
@@ -678,7 +715,7 @@ export default function InstructorProfile() {
         page: 1,
         pageSize: 1,
       }),
-    enabled: !!branchId && !!selectedId,
+    enabled: !!branchId && !!selectedId && can.groupsRead,
     ...NO_AUTO_REFETCH,
   });
 
@@ -696,7 +733,7 @@ export default function InstructorProfile() {
         page: 1,
         pageSize: 1,
       }),
-    enabled: !!branchId && !!selectedId && !!activeStatusId,
+    enabled: !!branchId && !!selectedId && !!activeStatusId && can.groupsRead,
     ...NO_AUTO_REFETCH,
   });
 
@@ -743,12 +780,15 @@ export default function InstructorProfile() {
                      rounded-xl pl-10 pr-10 py-3 text-sm font-medium
                      text-gray-800 dark:text-white/80
                      focus:outline-none focus:ring-2 focus:ring-[#00d4ff]/30
-                     shadow-sm transition-all"
+                     shadow-sm transition-all disabled:opacity-70"
+          disabled={!canListInstructors}
         >
           <option value="">
             {instructorsLoading
               ? "Loading instructors…"
-              : "— Select an instructor —"}
+              : canListInstructors
+                ? "— Select an instructor —"
+                : "Your profile"}
           </option>
           {instructors.map((i) => (
             <option key={i.id} value={i.id}>
@@ -826,13 +866,13 @@ export default function InstructorProfile() {
             <StatCard
               icon={BookOpen}
               label="Total Groups"
-              value={totalGroups}
+              value={can.groupsRead ? totalGroups : "—"}
               accent="linear-gradient(135deg,#00d4ff,#0055cc)"
             />
             <StatCard
               icon={Users}
               label="Active Groups"
-              value={activeGroups}
+              value={can.groupsRead ? activeGroups : "—"}
               accent="linear-gradient(135deg,#10b981,#059669)"
             />
             <StatCard
@@ -851,7 +891,7 @@ export default function InstructorProfile() {
 
           {/* Tabs */}
           <div className="flex gap-1 bg-white dark:bg-[#111] border border-gray-100 dark:border-white/5 rounded-2xl p-1.5 w-fit">
-            {TABS.map(({ key, label, icon: Icon }) => (
+            {tabs.map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
                 onClick={() => setActiveTab(key)}
@@ -870,6 +910,12 @@ export default function InstructorProfile() {
 
           {/* Tab content */}
           <div className="pb-6">
+            {tabs.length === 0 && (
+              <p className="text-sm text-gray-400 dark:text-white/30">
+                Your role has no read access to this instructor's groups,
+                sessions, exams or commission.
+              </p>
+            )}
             {activeTab === "groups" && (
               <GroupsTab instructorId={selectedId} branchId={branchId} />
             )}
@@ -895,7 +941,9 @@ export default function InstructorProfile() {
             className="text-gray-200 dark:text-white/10"
           />
           <p className="text-sm font-medium text-gray-400 dark:text-white/20">
-            Select an instructor above to view their profile
+            {canListInstructors
+              ? "Select an instructor above to view their profile"
+              : "This account is not linked to an instructor record"}
           </p>
         </div>
       )}

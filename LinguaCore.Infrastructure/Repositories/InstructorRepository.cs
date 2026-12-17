@@ -64,4 +64,12 @@ public class InstructorRepository : GenericRepository<Instructor>, IInstructorRe
             .Include(i => i.InstructorLanguages)
             .Where(i => i.InstructorLanguages.Any(il => il.LanguageId == languageId))
             .ToListAsync();
+
+    // Read-only lookup: the caller only needs the Id (and, for the self check, the
+    // PersonId). AsNoTracking so it never interferes with a tracked edit later in
+    // the same request.
+    public async Task<Instructor?> GetByPersonIdAsync(Guid personId)
+        => await _dbSet
+            .AsNoTracking()
+            .FirstOrDefaultAsync(i => i.PersonId == personId);
 }

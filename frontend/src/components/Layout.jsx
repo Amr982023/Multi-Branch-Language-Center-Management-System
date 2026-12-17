@@ -44,7 +44,7 @@ const MAIN_NAV = [
     to: "/instructor-profile",
     label: "Instructor Profile",
     icon: Contact,
-    perm: "isSuperAdmin",
+    perm: "instructorProfileRead",
   },
   { to: "/groups", label: "Groups", icon: BookOpen, perm: "groupsRead" },
   {

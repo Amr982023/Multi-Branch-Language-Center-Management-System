@@ -11,4 +11,11 @@ public interface IInstructorRepository : IGenericRepository<Instructor>
 
     Task<Instructor?> GetWithDetailsAsync(Guid id);
     Task<IEnumerable<Instructor>> GetByLanguageAsync(Guid languageId);
+
+    /// <summary>
+    /// The instructor row that belongs to a person. Used to answer "which
+    /// instructor is this logged-in account?" without loading the branch list.
+    /// Lightweight on purpose: no Includes.
+    /// </summary>
+    Task<Instructor?> GetByPersonIdAsync(Guid personId);
 }

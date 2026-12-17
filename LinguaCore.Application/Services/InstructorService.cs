@@ -115,6 +115,23 @@ public class InstructorService : IInstructorService
         return ApiResponse<IEnumerable<InstructorResponse>>.Ok(instructors.Select(MapToResponse));
     }
 
+    /// <summary>
+    /// Which instructor is this user account? User → Person → Instructor.
+    /// Returns null when the account has no person record or the person is not an
+    /// instructor (an admin account, for example), so callers can answer 404 instead
+    /// of pretending there is a profile to read.
+    /// </summary>
+    public async Task<Guid?> GetOwnInstructorIdAsync(Guid userId)
+    {
+        if (userId == Guid.Empty) return null;
+
+        var user = await _uow.Users.GetByIdAsync(userId);
+        if (user is null || user.PersonId == Guid.Empty) return null;
+
+        var instructor = await _uow.Instructors.GetByPersonIdAsync(user.PersonId);
+        return instructor?.Id;
+    }
+
     private static InstructorResponse MapToResponse(Instructor i) => new(
     i.Id, i.BranchId, i.Branch?.Name ?? "",
     new PersonResponse(i.Person.Id, i.Person.FirstName, i.Person.SecondName,

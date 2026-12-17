@@ -96,6 +96,7 @@ builder.Services.AddAuthorization(options =>
 
     options.AddPolicy(PermissionPolicies.InstructorsRead, Perm(Permission.InstructorsRead));
     options.AddPolicy(PermissionPolicies.InstructorsWrite, Perm(Permission.InstructorsWrite));
+    options.AddPolicy(PermissionPolicies.InstructorProfileRead, Perm(Permission.InstructorProfileRead));
 
     options.AddPolicy(PermissionPolicies.GroupsRead, Perm(Permission.GroupsRead));
     options.AddPolicy(PermissionPolicies.GroupsWrite, Perm(Permission.GroupsWrite));

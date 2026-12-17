@@ -42,6 +42,7 @@ export const BITS = {
   StoreWrite: 8589934592, // 1n << 33n
   SalesRead: 17179869184, // 1n << 34n
   SalesWrite: 34359738368, // 1n << 35n
+  InstructorProfileRead: 68719476736, // 1n << 36n
 };
 
 export function usePermissions() {
@@ -107,6 +108,10 @@ export function usePermissions() {
       storeWrite: has(BITS.StoreWrite),
       salesRead: has(BITS.SalesRead),
       salesWrite: has(BITS.SalesWrite),
+
+      // ── Instructor profile (bit 36) ── read one instructor without the
+      // branch-wide instructor list; an instructor always reads their own.
+      instructorProfileRead: has(BITS.InstructorProfileRead),
     };
   }, [user]);
 

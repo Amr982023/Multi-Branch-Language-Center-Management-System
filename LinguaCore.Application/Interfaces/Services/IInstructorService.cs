@@ -14,4 +14,11 @@ public interface IInstructorService
     Task<ApiResponse<PagedResponse<InstructorResponse>>> GetByBranchAsync(Guid branchId, InstructorFilterRequest filter);
 
     Task<ApiResponse<IEnumerable<InstructorResponse>>> GetByLanguageAsync(Guid languageId);
+
+    /// <summary>
+    /// The instructor id behind a user account, or null when the account is not
+    /// linked to an instructor. Lets an instructor read their own profile without
+    /// the InstructorsRead permission, and without seeing anyone else's.
+    /// </summary>
+    Task<Guid?> GetOwnInstructorIdAsync(Guid userId);
 }

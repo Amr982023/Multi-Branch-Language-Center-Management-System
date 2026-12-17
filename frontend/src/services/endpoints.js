@@ -27,6 +27,8 @@ export const instructorsApi = {
   getByBranch: (branchId, params) =>
     api.get(`/instructors/branch/${branchId}`, { params }),
   getById: (id) => api.get(`/instructors/${id}`),
+  // The caller's own instructor record — no InstructorsRead needed.
+  getMe: () => api.get("/instructors/me"),
   getByLanguage: (languageId) => api.get(`/instructors/language/${languageId}`),
   create: (data) => api.post("/instructors", data),
   update: (data) => api.put("/instructors", data),

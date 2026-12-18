@@ -993,6 +993,17 @@ function AttendanceModal({ session, onClose }) {
   const balanceOf = (r) =>
     Number(r.periodDue ?? 0) - Number(r.periodPaid ?? 0);
 
+  // Owe-first is a display sort over the rows already loaded: it changes nothing that
+  // is saved and costs no request. Off by default.
+  const [oweFirst, setOweFirst] = useState(false);
+  const rows = useMemo(() => {
+    if (!oweFirst) return attendance;
+    return [
+      ...attendance.filter((a) => balanceOf(a) > 0),
+      ...attendance.filter((a) => balanceOf(a) <= 0),
+    ];
+  }, [attendance, oweFirst]);
+
   return (
     <Modal
       open
@@ -1078,6 +1089,20 @@ function AttendanceModal({ session, onClose }) {
       )}
 
       {!qrMode && (
+        <div className="flex items-center justify-end mb-2 text-sm">
+          <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              className="rounded"
+              checked={oweFirst}
+              onChange={(e) => setOweFirst(e.target.checked)}
+            />
+            Owe first
+          </label>
+        </div>
+      )}
+
+      {!qrMode && (
         <Table
           columns={[
             {
@@ -1154,7 +1179,7 @@ function AttendanceModal({ session, onClose }) {
               ),
             },
           ]}
-          data={attendance}
+          data={rows}
         />
       )}
 

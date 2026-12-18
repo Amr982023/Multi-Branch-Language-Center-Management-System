@@ -993,6 +993,9 @@ function AttendanceModal({ session, onClose }) {
   const balanceOf = (r) =>
     Number(r.periodDue ?? 0) - Number(r.periodPaid ?? 0);
 
+  const owingRows = attendance.filter((a) => balanceOf(a) > 0);
+  const owingTotal = owingRows.reduce((sum, a) => sum + balanceOf(a), 0);
+
   // Owe-first is a display sort over the rows already loaded: it changes nothing that
   // is saved and costs no request. Off by default.
   const [oweFirst, setOweFirst] = useState(false);
@@ -1088,8 +1091,12 @@ function AttendanceModal({ session, onClose }) {
         </div>
       )}
 
-      {!qrMode && (
-        <div className="flex items-center justify-end mb-2 text-sm">
+      {!qrMode && owingRows.length > 0 && (
+        <div className="flex items-center justify-between gap-3 mb-2 text-sm">
+          <span className="text-amber-700 dark:text-amber-300 font-medium">
+            {owingRows.length} {owingRows.length === 1 ? "student owes" : "students owe"}{" "}
+            {fmtMoney(owingTotal)}
+          </span>
           <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 cursor-pointer select-none">
             <input
               type="checkbox"

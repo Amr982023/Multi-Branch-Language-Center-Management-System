@@ -32,6 +32,7 @@ import {
   CalendarDays,
   RotateCcw,
   CheckCircle,
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
@@ -983,6 +984,12 @@ function AttendanceModal({ session, onClose }) {
     (a) => a.status === "PRESENT" && !a.reverted,
   ).length;
 
+  // Students who still owe for this session's period: billed more than was received.
+  // Both numbers come with the attendance rows, so this costs no extra request.
+  const balanceOf = (r) =>
+    Number(r.periodDue ?? 0) - Number(r.periodPaid ?? 0);
+  const unpaid = attendance.filter((a) => balanceOf(a) > 0);
+
   return (
     <Modal
       open
@@ -997,6 +1004,27 @@ function AttendanceModal({ session, onClose }) {
         <div className="mb-3 px-4 py-2.5 rounded-lg bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 text-sm text-green-700 dark:text-green-300 flex items-center gap-2">
           <CheckCircle size={15} />
           This session is completed — attendance is read-only.
+        </div>
+      )}
+
+      {unpaid.length > 0 && (
+        <div className="mb-3 px-4 py-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-sm text-amber-800 dark:text-amber-200">
+          <div className="flex items-center gap-2 font-medium">
+            <AlertTriangle size={15} />
+            {unpaid.length} {unpaid.length === 1 ? "student has" : "students have"}{" "}
+            not paid for {session.periodLabel || "this period"}
+          </div>
+          <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+            {unpaid.map((a) => (
+              <li key={a.studentId}>
+                {a.studentName}
+                <span className="text-amber-600 dark:text-amber-400">
+                  {" · "}
+                  {balanceOf(a).toLocaleString()} left
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -1070,7 +1098,21 @@ function AttendanceModal({ session, onClose }) {
       {!qrMode && (
         <Table
           columns={[
-            { key: "studentName", label: "Student" },
+            {
+              key: "studentName",
+              label: "Student",
+              render: (r) => (
+                <div className="flex items-center gap-2">
+                  <span>{r.studentName}</span>
+                  {balanceOf(r) > 0 && (
+                    <Badge
+                      label="OWES"
+                      color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                    />
+                  )}
+                </div>
+              ),
+            },
             {
               key: "status",
               label: "Status",

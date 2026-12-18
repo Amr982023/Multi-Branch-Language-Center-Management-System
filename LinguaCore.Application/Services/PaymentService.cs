@@ -880,8 +880,11 @@ public class PaymentService : IPaymentService
 
                 var statusName = enrollment.EnrollStatus?.Name ?? "";
                 if (_excludedFromExpected.Contains(statusName)) continue;
-                if (enrollment.IsPartial || statusName.Equals("PENDING", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                if (enrollment.IsPartial) continue;
+
+                // PENDING is a debtor too: once the enrollment exists the student owes,
+                // and stays owing until the first payment. It used to be skipped here,
+                // which hid exactly the students who had paid nothing at all.
 
                 // ── Skip scholarship enrollments (EffectiveFee = 0) — nothing owed ────
                 if (enrollment.EffectiveFee <= 0) continue;

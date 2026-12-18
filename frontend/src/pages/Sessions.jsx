@@ -39,6 +39,11 @@ import {
 const PAGE_SIZE = 10;
 const SEARCH_DEBOUNCE_MS = 400;
 
+// Same money formatting as the Payments page (en-EG thousands separators), without
+// the currency word: it sits in a badge next to a name and has to stay compact.
+const fmtMoney = (n) =>
+  Number(n || 0).toLocaleString("en-EG", { maximumFractionDigits: 2 });
+
 const DEFAULT_FILTERS = {
   search: "",
   groupFilter: "",
@@ -1083,7 +1088,7 @@ function AttendanceModal({ session, onClose }) {
                   <span>{r.studentName}</span>
                   {balanceOf(r) > 0 && (
                     <Badge
-                      label="OWES"
+                      label={`OWES ${fmtMoney(balanceOf(r))}`}
                       color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
                     />
                   )}

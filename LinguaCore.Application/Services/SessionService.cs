@@ -770,8 +770,9 @@ public class SessionService : ISessionService
             var invoiceDue = invoiceDueByEnrollment.TryGetValue(enrollment.Id, out var d)
                 ? d
                 : (DateTime?)null;
-            var dueDate = PeriodDueDate.LateAfter(
-                invoiceDue, periodFirstSession, enrollment.EnrollDate, graceDays);
+            var dueDate = Money.PeriodDueDate.Base(
+                invoiceDue, periodFirstSession, enrollment.EnrollDate);
+            var lateAfter = dueDate?.AddDays(graceDays);
 
             if (attendanceMap.TryGetValue(enrollment.StudentId, out var attendance))
             {
@@ -779,14 +780,14 @@ public class SessionService : ISessionService
                     attendance.Id, attendance.SessionId, attendance.StudentId,
                     studentName, attendance.Status, attendance.Method,
                     attendance.RecordedAt, attendance.Reverted, attendance.RevertReason,
-                    due, paid, dueDate));
+                    due, paid, dueDate, lateAfter));
             }
             else
             {
                 result.Add(new AttendanceResponse(
                     Guid.Empty, sessionId, enrollment.StudentId,
                     studentName, "ABSENT", "MANUAL", DateTime.UtcNow, false, null,
-                    due, paid, dueDate));
+                    due, paid, dueDate, lateAfter));
             }
         }
 

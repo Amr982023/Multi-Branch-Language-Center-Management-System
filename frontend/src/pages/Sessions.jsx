@@ -1123,14 +1123,17 @@ function AttendanceModal({ session, onClose }) {
                       title={
                         `Paid ${fmtMoney(r.periodPaid)} of ${fmtMoney(r.periodDue)}` +
                         (r.periodDueDate
-                          ? `, due ${new Date(r.periodDueDate).toLocaleDateString("en-GB")}`
-                          : ", no invoice yet")
+                          ? ` · due ${new Date(r.periodDueDate).toLocaleDateString("en-GB")}`
+                          : "") +
+                        (r.periodLateAfter
+                          ? ` · late after ${new Date(r.periodLateAfter).toLocaleDateString("en-GB")}`
+                          : "")
                       }
                     >
                       <Badge
                         label={`OWES ${fmtMoney(balanceOf(r))}`}
                         color={
-                          r.periodDueDate && new Date(r.periodDueDate) < new Date()
+                          r.periodLateAfter && new Date(r.periodLateAfter) < new Date()
                             ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
                             : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
                         }

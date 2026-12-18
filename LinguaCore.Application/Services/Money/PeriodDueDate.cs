@@ -33,23 +33,26 @@ public static class PeriodDueDate
     }
 
     /// <summary>
-    /// The date the money becomes late, or null when the period has nothing to count from.
+    /// The date the money is due, before any grace: the invoice's own due date when the
+    /// period has one, otherwise the later of the period's first session and the
+    /// student's enrolment. Null when the period has nothing to count from.
     /// </summary>
-    /// <param name="invoiceDueDate">The period's own invoice due date, when one exists.</param>
-    /// <param name="firstSessionDate">The period's first non-cancelled session.</param>
-    /// <param name="enrollDate">When this student joined the group.</param>
-    /// <param name="graceDays">From <c>payment.overdue_days</c>.</param>
+    public static DateTime? Base(
+        DateTime? invoiceDueDate, DateTime? firstSessionDate, DateTime enrollDate)
+    {
+        if (invoiceDueDate.HasValue && invoiceDueDate.Value != default)
+            return invoiceDueDate;
+
+        if (!firstSessionDate.HasValue) return null;
+
+        return enrollDate > firstSessionDate.Value ? enrollDate : firstSessionDate.Value;
+    }
+
+    /// <summary>
+    /// The date the money becomes late: the base date plus the grace days. This is the
+    /// one both screens compare against, so neither can call a student late on its own.
+    /// </summary>
     public static DateTime? LateAfter(
         DateTime? invoiceDueDate, DateTime? firstSessionDate, DateTime enrollDate, int graceDays)
-    {
-        DateTime? from;
-        if (invoiceDueDate.HasValue && invoiceDueDate.Value != default)
-            from = invoiceDueDate;
-        else if (firstSessionDate.HasValue)
-            from = enrollDate > firstSessionDate.Value ? enrollDate : firstSessionDate.Value;
-        else
-            from = null;
-
-        return from?.AddDays(graceDays);
-    }
+        => Base(invoiceDueDate, firstSessionDate, enrollDate)?.AddDays(graceDays);
 }

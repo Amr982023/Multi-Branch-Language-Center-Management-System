@@ -19,6 +19,8 @@ public record AttendanceResponse(
     // received. A student owes when PeriodDue > PeriodPaid. Both are 0 when the
     // session has no period, so the screen shows nothing rather than everyone.
     decimal PeriodDue = 0m, decimal PeriodPaid = 0m,
-    // The invoice's own due date, when a payment row exists for the period. Null means
-    // nothing has been billed yet, so there is no date to be late against.
-    DateTime? PeriodDueDate = null);
+    // When the period's money is due, before any grace: the invoice's own due date when
+    // one exists, otherwise the later of the period's first session and the enrolment.
+    DateTime? PeriodDueDate = null,
+    // That date plus payment.overdue_days: the moment the debts list calls it overdue.
+    DateTime? PeriodLateAfter = null);

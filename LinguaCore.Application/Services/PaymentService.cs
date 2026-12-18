@@ -816,8 +816,50 @@ public class PaymentService : IPaymentService
                         ? pmts.Where(p => p.PeriodLabelId == periodLabelId).ToList()
                         : new List<Payment>();
 
-                    // No payment at all for this enrollment+period → no debt row
-                    if (!enrollmentPeriodPayments.Any()) continue;
+                    // No payment at all for this enrollment+period. The month still
+                    // exists because the group teaches it: its first session starts the
+                    // debt for everyone who was already enrolled then. Nothing is written
+                    // to Payments - this row is computed on read, so a student who has
+                    // paid nothing never gets a phantom payment row.
+                    if (!enrollmentPeriodPayments.Any())
+                    {
+                        if (periodSessions is null || periodSessions.Count == 0) continue;
+                        if (enrollment.IsPartial) continue;
+                        if (enrollment.EffectiveFee <= 0) continue;
+
+                        var monthStart = periodSessions.Min(s => s.ScheduledDate);
+                        if (enrollment.EnrollDate > monthStart) continue;
+                        if (from.HasValue && monthStart < from.Value) continue;
+                        if (to.HasValue && monthStart > to.Value) continue;
+
+                        // Due date is the month's first session plus the configured grace
+                        // days; once that has passed the month is overdue.
+                        var monthDueDate = monthStart.AddDays(overdueDays);
+                        var monthDays = (int)Math.Floor((DateTime.UtcNow - monthStart).TotalDays);
+
+                        handledDebtKeys.Add((enrollment.Id, periodLabelId));
+
+                        result.Add(new PaymentDebtResponse(
+                            enrollment.Id,
+                            enrollment.StudentId,
+                            enrollment.Student?.Person is null ? "" :
+                                $"{enrollment.Student.Person.FirstName} {enrollment.Student.Person.LastName}",
+                            group.Id,
+                            group.Name,
+                            group.PaymentStrategy ?? "MONTHLY",
+                            group.LanguageLevel?.Language?.Name ?? "",
+                            group.LanguageLevel?.Level?.Code ?? "",
+                            periodLabelId,
+                            periodLabel?.Name ?? "",
+                            enrollment.EffectiveFee,
+                            0m,
+                            enrollment.EffectiveFee,
+                            monthStart,
+                            monthDays,
+                            monthDueDate < DateTime.UtcNow,
+                            monthDueDate));
+                        continue;
+                    }
 
                     var totalDue = enrollmentPeriodPayments.Sum(p => p.AmountDue);
                     var totalPaid = enrollmentPeriodPayments.Sum(p => p.AmountPaid);

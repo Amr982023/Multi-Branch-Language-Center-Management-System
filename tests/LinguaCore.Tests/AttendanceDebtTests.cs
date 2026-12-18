@@ -12,7 +12,8 @@ public class AttendanceDebtTests
 {
     /// <summary>Adds a student to the group with the given enrollment status and fee.</summary>
     private static Enrollment AddEnrollment(
-        TestWorld world, string firstName, string lastName, Guid statusId, decimal fee)
+        TestWorld world, string firstName, string lastName, Guid statusId, decimal fee,
+        DateTime? enrollDate = null)
     {
         var person = new Person { FirstName = firstName, LastName = lastName };
         world.Context.Persons.Add(person);
@@ -23,7 +24,7 @@ public class AttendanceDebtTests
             StudentId = student.Id,
             GroupId = world.GroupId,
             EnrollStatusId = statusId,
-            EnrollDate = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            EnrollDate = enrollDate ?? new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             EffectiveFee = fee,
         };
         world.Context.Enrollments.Add(enrollment);
@@ -152,5 +153,104 @@ public class AttendanceDebtTests
 
         Assert.NotEmpty(rows);
         Assert.All(rows, r => Assert.Equal(0m, r.PeriodDue - r.PeriodPaid));
+    }
+
+    // ── A month the group teaches but nobody has paid for ─────────────────────
+
+    /// <summary>A second month for the same group, starting with its own first session.</summary>
+    private static (PeriodLabel Period, Session Session) AddMonth(
+        TestWorld world, string name, DateTime firstSession)
+    {
+        var period = new PeriodLabel { BranchId = world.BranchId, Name = name };
+        world.Context.PeriodLabels.Add(period);
+        var session = new Session
+        {
+            GroupId = world.GroupId,
+            InstructorId = world.InstructorId,
+            PeriodLabelId = period.Id,
+            SessionNumber = 1,
+            ScheduledDate = firstSession,
+            Status = "SCHEDULED",
+        };
+        world.Context.Sessions.Add(session);
+        world.Context.SaveChanges();
+        return (period, session);
+    }
+
+    [Fact]
+    public async Task A_month_with_no_payment_at_all_becomes_a_debt_from_its_first_session()
+    {
+        using var world = new TestWorld().WithGroup();
+
+        await TakePaymentAsync(world, world.EnrollmentId, 2400m, 2400m);
+
+        var firstSession = new DateTime(2026, 2, 1, 9, 0, 0, DateTimeKind.Utc);
+        var (period, _) = AddMonth(world, "Second Month", firstSession);
+
+        var debts = (await world.Payments.GetDebtsByBranchAsync(world.BranchId)).Data!.ToList();
+
+        var row = Assert.Single(debts, d => d.PeriodLabelId == period.Id);
+        Assert.Equal(world.EnrollmentId, row.EnrollmentId);
+        Assert.Equal("Second Month", row.PeriodLabelName);
+        Assert.Equal(2400m, row.EffectiveFee);
+        Assert.Equal(0m, row.AmountPaid);
+        Assert.Equal(2400m, row.Balance);
+        Assert.Equal(firstSession, row.FirstSessionDate);
+        Assert.NotNull(row.DueDate);
+        Assert.True(row.DueDate > firstSession);
+        Assert.True(row.IsOverdue);
+
+        Assert.DoesNotContain(debts, d => d.PeriodLabelId == world.PeriodLabelId);
+    }
+
+    [Fact]
+    public async Task A_student_enrolled_after_the_months_first_session_owes_nothing_for_it()
+    {
+        using var world = new TestWorld().WithGroup();
+        await TakePaymentAsync(world, world.EnrollmentId, 2400m, 2400m);
+
+        var firstSession = new DateTime(2026, 2, 1, 9, 0, 0, DateTimeKind.Utc);
+        var (period, _) = AddMonth(world, "Second Month", firstSession);
+
+        var late = AddEnrollment(world, "Late", "Joiner", TestWorld.ActiveStatus, 2400m,
+            enrollDate: new DateTime(2026, 2, 15, 0, 0, 0, DateTimeKind.Utc));
+
+        var debts = (await world.Payments.GetDebtsByBranchAsync(world.BranchId)).Data!.ToList();
+
+        Assert.DoesNotContain(debts, d => d.PeriodLabelId == period.Id && d.EnrollmentId == late.Id);
+    }
+
+    [Fact]
+    public async Task A_partially_paid_month_shows_only_the_remainder()
+    {
+        using var world = new TestWorld().WithGroup();
+        await TakePaymentAsync(world, world.EnrollmentId, 2400m, 1000m);
+
+        var debts = (await world.Payments.GetDebtsByBranchAsync(world.BranchId)).Data!.ToList();
+
+        var row = Assert.Single(debts, d => d.EnrollmentId == world.EnrollmentId);
+        Assert.Equal(2400m, row.EffectiveFee);
+        Assert.Equal(1000m, row.AmountPaid);
+        Assert.Equal(1400m, row.Balance);
+    }
+
+    [Fact]
+    public async Task Attendance_does_not_mark_a_student_enrolled_after_the_months_first_session()
+    {
+        using var world = new TestWorld().WithGroup();
+        await TakePaymentAsync(world, world.EnrollmentId, 2400m, 2400m);
+
+        var firstSession = new DateTime(2026, 2, 1, 9, 0, 0, DateTimeKind.Utc);
+        var (_, session) = AddMonth(world, "Second Month", firstSession);
+        var late = AddEnrollment(world, "Late", "Joiner", TestWorld.ActiveStatus, 2400m,
+            enrollDate: new DateTime(2026, 2, 15, 0, 0, 0, DateTimeKind.Utc));
+
+        var rows = (await world.Sessions.GetAttendanceBySessionAsync(session.Id)).Data!.ToList();
+
+        var lateRow = Assert.Single(rows, r => r.StudentId == late.StudentId);
+        Assert.Equal(0m, lateRow.PeriodDue - lateRow.PeriodPaid);
+
+        var early = Assert.Single(rows, r => r.StudentId == world.StudentId);
+        Assert.Equal(2400m, early.PeriodDue - early.PeriodPaid);
     }
 }

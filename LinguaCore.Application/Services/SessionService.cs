@@ -708,8 +708,19 @@ public class SessionService : ISessionService
         // already inside the numbers. A session with no period answers nothing, so every
         // student stays at 0/0 and the screen shows no banner instead of flagging all.
         var moneyByEnrollment = new Dictionary<Guid, (decimal Due, decimal Paid)>();
+        DateTime? monthStart = null;
         if (sessionInfo.PeriodLabelId != Guid.Empty)
         {
+            // The month starts at the group's first non-cancelled session in the period:
+            // the same trigger the debts list uses, so the mark and the debt agree.
+            monthStart = await _uow.Repository<Session>().Query()
+                .AsNoTracking()
+                .Where(s => s.GroupId == sessionInfo.GroupId &&
+                            s.PeriodLabelId == sessionInfo.PeriodLabelId &&
+                            s.Status != "CANCELLED")
+                .Select(s => (DateTime?)s.ScheduledDate)
+                .MinAsync();
+
             var periodPayments = await _uow.Repository<Payment>().Query()
                 .AsNoTracking()
                 .Where(p => p.Enrollment.GroupId == sessionInfo.GroupId &&
@@ -737,7 +748,11 @@ public class SessionService : ISessionService
             // (a scholarship, or a group with no fee such as an exams-only group) owes
             // nothing and never appears in the banner. A session with no period has no
             // month to owe for, so it reports 0/0 and the banner stays hidden.
-            var (due, paid) = sessionInfo.PeriodLabelId == Guid.Empty
+            // Same rule as the debts list: a student enrolled after the month's first
+            // session is not billed for that month, so they carry no mark either.
+            var enrolledForTheMonth = monthStart is null || enrollment.EnrollDate <= monthStart.Value;
+
+            var (due, paid) = sessionInfo.PeriodLabelId == Guid.Empty || !enrolledForTheMonth
                 ? (0m, 0m)
                 : moneyByEnrollment.TryGetValue(enrollment.Id, out var money)
                     ? money

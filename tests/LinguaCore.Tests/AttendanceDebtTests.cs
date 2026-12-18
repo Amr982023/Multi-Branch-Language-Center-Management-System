@@ -204,7 +204,7 @@ public class AttendanceDebtTests
     }
 
     [Fact]
-    public async Task A_student_enrolled_after_the_months_first_session_owes_nothing_for_it()
+    public async Task A_student_enrolled_during_the_month_owes_it_too()
     {
         using var world = new TestWorld().WithGroup();
         await TakePaymentAsync(world, world.EnrollmentId, 2400m, 2400m);
@@ -212,12 +212,17 @@ public class AttendanceDebtTests
         var firstSession = new DateTime(2026, 2, 1, 9, 0, 0, DateTimeKind.Utc);
         var (period, _) = AddMonth(world, "Second Month", firstSession);
 
-        var late = AddEnrollment(world, "Late", "Joiner", TestWorld.ActiveStatus, 2400m,
+        // Joined in the middle of that month, paid nothing for it.
+        var late = AddEnrollment(world, "Late", "Joiner", TestWorld.PendingStatus, 2400m,
             enrollDate: new DateTime(2026, 2, 15, 0, 0, 0, DateTimeKind.Utc));
 
         var debts = (await world.Payments.GetDebtsByBranchAsync(world.BranchId)).Data!.ToList();
 
-        Assert.DoesNotContain(debts, d => d.PeriodLabelId == period.Id && d.EnrollmentId == late.Id);
+        var row = Assert.Single(debts, d => d.PeriodLabelId == period.Id && d.EnrollmentId == late.Id);
+        Assert.Equal(2400m, row.Balance);
+        // The month's clock started at the group's first session, not at his enrolment.
+        Assert.Equal(firstSession, row.FirstSessionDate);
+        Assert.True(row.IsOverdue);
     }
 
     [Fact]
@@ -235,20 +240,20 @@ public class AttendanceDebtTests
     }
 
     [Fact]
-    public async Task Attendance_does_not_mark_a_student_enrolled_after_the_months_first_session()
+    public async Task Attendance_marks_a_student_enrolled_during_the_month()
     {
         using var world = new TestWorld().WithGroup();
         await TakePaymentAsync(world, world.EnrollmentId, 2400m, 2400m);
 
         var firstSession = new DateTime(2026, 2, 1, 9, 0, 0, DateTimeKind.Utc);
         var (_, session) = AddMonth(world, "Second Month", firstSession);
-        var late = AddEnrollment(world, "Late", "Joiner", TestWorld.ActiveStatus, 2400m,
+        var late = AddEnrollment(world, "Late", "Joiner", TestWorld.PendingStatus, 2400m,
             enrollDate: new DateTime(2026, 2, 15, 0, 0, 0, DateTimeKind.Utc));
 
         var rows = (await world.Sessions.GetAttendanceBySessionAsync(session.Id)).Data!.ToList();
 
         var lateRow = Assert.Single(rows, r => r.StudentId == late.StudentId);
-        Assert.Equal(0m, lateRow.PeriodDue - lateRow.PeriodPaid);
+        Assert.Equal(2400m, lateRow.PeriodDue - lateRow.PeriodPaid);
 
         var early = Assert.Single(rows, r => r.StudentId == world.StudentId);
         Assert.Equal(2400m, early.PeriodDue - early.PeriodPaid);

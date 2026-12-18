@@ -827,8 +827,11 @@ public class PaymentService : IPaymentService
                         if (enrollment.IsPartial) continue;
                         if (enrollment.EffectiveFee <= 0) continue;
 
+                        // Every student enrolled in the month carries it, including one
+                        // who joined after its first session: the month belongs to the
+                        // group, not to the student, so a late joiner with nothing paid
+                        // shows as overdue straight away.
                         var monthStart = periodSessions.Min(s => s.ScheduledDate);
-                        if (enrollment.EnrollDate > monthStart) continue;
                         if (from.HasValue && monthStart < from.Value) continue;
                         if (to.HasValue && monthStart > to.Value) continue;
 

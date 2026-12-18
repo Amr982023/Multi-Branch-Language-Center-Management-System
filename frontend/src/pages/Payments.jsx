@@ -145,6 +145,7 @@ function PaymentForm({
   groups = [],
   methods = [],
   periodLabels = [],
+  prefill = null,
 }) {
   const {
     register,
@@ -161,16 +162,36 @@ function PaymentForm({
   const loadEnrollments = async (groupId) => {
     if (!groupId) {
       setGroupEnrollments([]);
-      return;
+      return [];
     }
     setLoadingEnr(true);
     try {
       const res = await enrollmentsApi.getByGroup(groupId);
-      setGroupEnrollments(res.data?.data || []);
+      const list = res.data?.data || [];
+      setGroupEnrollments(list);
+      return list;
     } finally {
       setLoadingEnr(false);
     }
   };
+
+  // Opening this form from a debt row fills in the group, the enrollment and the
+  // period that row is about. Nothing else changes: the amounts follow the form's own
+  // rules, and what gets saved is exactly what the clerk sees and confirms.
+  useEffect(() => {
+    if (!prefill?.groupId) return;
+    setSelectedGroupId(prefill.groupId);
+    loadEnrollments(prefill.groupId).then((list) => {
+      const enr = list.find((e) => String(e.id) === String(prefill.enrollmentId));
+      if (enr) {
+        setSelectedEnrollment(enr);
+        setValue("enrollmentId", enr.id);
+        setValue("amountDue", enr.effectiveFee);
+      }
+      if (prefill.periodLabelId) setValue("periodLabelId", prefill.periodLabelId);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefill]);
 
   const handleGroupChange = (groupId) => {
     setSelectedGroupId(groupId);
@@ -470,12 +491,13 @@ function SettleBalanceForm({ debt, onSubmit, loading }) {
 }
 
 // ── Debt table (shared by Outstanding + Overdue tabs) ─────────────────────────
-function DebtTable({ data, loading, emptyMsg, onSettle }) {
+function DebtTable({ data, loading, emptyMsg, onSettle, onPick }) {
   return (
     <Table
       loading={loading}
       data={data}
       emptyMsg={emptyMsg}
+      onRowClick={onPick}
       columns={[
         {
           key: "student",
@@ -549,7 +571,10 @@ function DebtTable({ data, loading, emptyMsg, onSettle }) {
             return (
               <button
                 type="button"
-                onClick={() => onSettle(r)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSettle(r);
+                }}
                 disabled={!canSettle}
                 title={
                   !hasValidPeriod
@@ -610,6 +635,8 @@ export default function Payments() {
   const [tab, setTab] = useState("all");
   const [modal, setModal] = useState(null);
   const [settleTarget, setSettleTarget] = useState(null);
+  // The debt row whose enrollment and period the Record Payment form opens on.
+  const [paymentPrefill, setPaymentPrefill] = useState(null);
   const [langFilter, setLangFilter] = useState("");
   const [levelFilter, setLevelFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -1060,7 +1087,13 @@ export default function Payments() {
         title="Payments"
         subtitle="Collected · Outstanding · Overdue · Refunds"
         action={
-          <Button icon={Plus} onClick={() => setModal("create")}>
+          <Button
+            icon={Plus}
+            onClick={() => {
+              setPaymentPrefill(null);
+              setModal("create");
+            }}
+          >
             Record Payment
           </Button>
         }
@@ -1259,6 +1292,13 @@ export default function Payments() {
                     : "No overdue payments."
                 }
                 onSettle={(row) => setSettleTarget(row)}
+                onPick={(row) => {
+                  // Click a debt row to record the payment it is about: the form opens
+                  // already on that enrollment and period. Nothing is saved until the
+                  // clerk submits it.
+                  setPaymentPrefill(row);
+                  setModal("create");
+                }}
               />
             </>
           ) : isRefundTab ? (
@@ -1289,7 +1329,10 @@ export default function Payments() {
 
       <Modal
         open={modal === "create"}
-        onClose={() => setModal(null)}
+        onClose={() => {
+          setModal(null);
+          setPaymentPrefill(null);
+        }}
         title="Record Payment"
       >
         <PaymentForm
@@ -1298,6 +1341,7 @@ export default function Payments() {
           periodLabels={periodLabels}
           onSubmit={handlePaymentSubmit}
           loading={createMut.isPending}
+          prefill={paymentPrefill}
         />
       </Modal>
 

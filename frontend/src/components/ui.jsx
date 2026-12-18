@@ -123,7 +123,7 @@ export function ConfirmDialog({ open, onConfirm, onCancel, title, message, dange
 }
 
 // ── Table ─────────────────────────────────────────────────────────────────────
-export function Table({ columns, data, loading, emptyMsg = 'No records found.' }) {
+export function Table({ columns, data, loading, emptyMsg = 'No records found.', onRowClick }) {
   if (loading) return (
     <div className="flex items-center justify-center py-16">
       <Loader2 size={32} className="animate-spin text-primary-500" />
@@ -139,7 +139,11 @@ export function Table({ columns, data, loading, emptyMsg = 'No records found.' }
           {data?.length === 0
             ? <tr><td colSpan={columns.length} className="table-td text-center text-gray-400 py-8">{emptyMsg}</td></tr>
             : data?.map((row, i) => (
-                <tr key={row.id || i} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
+                <tr
+                  key={row.id || i}
+                  onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  className={`hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors${onRowClick ? ' cursor-pointer' : ''}`}
+                >
                   {columns.map(c => <td key={c.key} className="table-td">{c.render ? c.render(row) : row[c.key]}</td>)}
                 </tr>
               ))

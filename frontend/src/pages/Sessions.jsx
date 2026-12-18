@@ -1129,7 +1129,11 @@ function AttendanceModal({ session, onClose }) {
                     >
                       <Badge
                         label={`OWES ${fmtMoney(balanceOf(r))}`}
-                        color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                        color={
+                          r.periodDueDate && new Date(r.periodDueDate) < new Date()
+                            ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                            : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                        }
                       />
                     </span>
                   )}

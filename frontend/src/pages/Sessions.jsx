@@ -1119,10 +1119,19 @@ function AttendanceModal({ session, onClose }) {
                 <div className="flex items-center gap-2">
                   <span>{r.studentName}</span>
                   {balanceOf(r) > 0 && (
-                    <Badge
-                      label={`OWES ${fmtMoney(balanceOf(r))}`}
-                      color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
-                    />
+                    <span
+                      title={
+                        `Paid ${fmtMoney(r.periodPaid)} of ${fmtMoney(r.periodDue)}` +
+                        (r.periodDueDate
+                          ? `, due ${new Date(r.periodDueDate).toLocaleDateString("en-GB")}`
+                          : ", no invoice yet")
+                      }
+                    >
+                      <Badge
+                        label={`OWES ${fmtMoney(balanceOf(r))}`}
+                        color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                      />
+                    </span>
                   )}
                 </div>
               ),

@@ -18,4 +18,7 @@ public record AttendanceResponse(
     // What this student was billed for the session's period and what was actually
     // received. A student owes when PeriodDue > PeriodPaid. Both are 0 when the
     // session has no period, so the screen shows nothing rather than everyone.
-    decimal PeriodDue = 0m, decimal PeriodPaid = 0m);
+    decimal PeriodDue = 0m, decimal PeriodPaid = 0m,
+    // The invoice's own due date, when a payment row exists for the period. Null means
+    // nothing has been billed yet, so there is no date to be late against.
+    DateTime? PeriodDueDate = null);

@@ -708,13 +708,14 @@ public class SessionService : ISessionService
         // already inside the numbers. A session with no period answers nothing, so every
         // student stays at 0/0 and the screen shows no banner instead of flagging all.
         var moneyByEnrollment = new Dictionary<Guid, (decimal Due, decimal Paid)>();
+        var dueDatesByEnrollment = new Dictionary<Guid, DateTime>();
         if (sessionInfo.PeriodLabelId != Guid.Empty)
         {
             var periodPayments = await _uow.Repository<Payment>().Query()
                 .AsNoTracking()
                 .Where(p => p.Enrollment.GroupId == sessionInfo.GroupId &&
                             p.PeriodLabelId == sessionInfo.PeriodLabelId)
-                .Select(p => new { p.EnrollmentId, p.AmountDue, p.AmountPaid })
+                .Select(p => new { p.EnrollmentId, p.AmountDue, p.AmountPaid, p.DueDate })
                 .ToListAsync();
 
             moneyByEnrollment = periodPayments
@@ -722,6 +723,11 @@ public class SessionService : ISessionService
                 .ToDictionary(
                     g => g.Key,
                     g => (Due: g.Sum(x => x.AmountDue), Paid: g.Sum(x => x.AmountPaid)));
+
+            // The earliest due date on the period's invoices: what the tooltip shows.
+            dueDatesByEnrollment = periodPayments
+                .GroupBy(p => p.EnrollmentId)
+                .ToDictionary(g => g.Key, g => g.Min(x => x.DueDate));
         }
 
         // Build result from pure projections (zero entity tracking)
@@ -746,20 +752,22 @@ public class SessionService : ISessionService
                     ? money
                     : (enrollment.EffectiveFee, 0m);
 
+            var dueDate = dueDatesByEnrollment.TryGetValue(enrollment.Id, out var d) ? d : (DateTime?)null;
+
             if (attendanceMap.TryGetValue(enrollment.StudentId, out var attendance))
             {
                 result.Add(new AttendanceResponse(
                     attendance.Id, attendance.SessionId, attendance.StudentId,
                     studentName, attendance.Status, attendance.Method,
                     attendance.RecordedAt, attendance.Reverted, attendance.RevertReason,
-                    due, paid));
+                    due, paid, dueDate));
             }
             else
             {
                 result.Add(new AttendanceResponse(
                     Guid.Empty, sessionId, enrollment.StudentId,
                     studentName, "ABSENT", "MANUAL", DateTime.UtcNow, false, null,
-                    due, paid));
+                    due, paid, dueDate));
             }
         }
 

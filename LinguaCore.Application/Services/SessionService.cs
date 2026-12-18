@@ -708,9 +708,21 @@ public class SessionService : ISessionService
         // already inside the numbers. A session with no period answers nothing, so every
         // student stays at 0/0 and the screen shows no banner instead of flagging all.
         var moneyByEnrollment = new Dictionary<Guid, (decimal Due, decimal Paid)>();
-        var dueDatesByEnrollment = new Dictionary<Guid, DateTime>();
+        var invoiceDueByEnrollment = new Dictionary<Guid, DateTime>();
+        DateTime? periodFirstSession = null;
+        var graceDays = await PeriodDueDate.ReadGraceDaysAsync(_uow);
         if (sessionInfo.PeriodLabelId != Guid.Empty)
         {
+            // The period's first non-cancelled session: one of the two things the shared
+            // due-date rule counts from. One query for the request, not per student.
+            periodFirstSession = await _uow.Repository<Session>().Query()
+                .AsNoTracking()
+                .Where(s => s.GroupId == sessionInfo.GroupId &&
+                            s.PeriodLabelId == sessionInfo.PeriodLabelId &&
+                            s.Status != "CANCELLED")
+                .Select(s => (DateTime?)s.ScheduledDate)
+                .MinAsync();
+
             var periodPayments = await _uow.Repository<Payment>().Query()
                 .AsNoTracking()
                 .Where(p => p.Enrollment.GroupId == sessionInfo.GroupId &&
@@ -724,8 +736,9 @@ public class SessionService : ISessionService
                     g => g.Key,
                     g => (Due: g.Sum(x => x.AmountDue), Paid: g.Sum(x => x.AmountPaid)));
 
-            // The earliest due date on the period's invoices: what the tooltip shows.
-            dueDatesByEnrollment = periodPayments
+            // The earliest due date on the period's invoices, when there is one.
+            invoiceDueByEnrollment = periodPayments
+                .Where(p => p.DueDate != default(DateTime))
                 .GroupBy(p => p.EnrollmentId)
                 .ToDictionary(g => g.Key, g => g.Min(x => x.DueDate));
         }
@@ -752,7 +765,13 @@ public class SessionService : ISessionService
                     ? money
                     : (enrollment.EffectiveFee, 0m);
 
-            var dueDate = dueDatesByEnrollment.TryGetValue(enrollment.Id, out var d) ? d : (DateTime?)null;
+            // Same helper the debts list calls, so the badge and the debts row can never
+            // disagree about when this student's money became late.
+            var invoiceDue = invoiceDueByEnrollment.TryGetValue(enrollment.Id, out var d)
+                ? d
+                : (DateTime?)null;
+            var dueDate = PeriodDueDate.LateAfter(
+                invoiceDue, periodFirstSession, enrollment.EnrollDate, graceDays);
 
             if (attendanceMap.TryGetValue(enrollment.StudentId, out var attendance))
             {

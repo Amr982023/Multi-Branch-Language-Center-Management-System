@@ -692,11 +692,8 @@ public class PaymentService : IPaymentService
         // 1. Overdue threshold, read from Settings (payment.overdue_days, seeded as 6).
         //    It is part of the one definition below: a payment is overdue once its due
         //    date plus this many days has passed with money still owed.
-        var setting = await _uow.Repository<AppSetting>()
-            .FirstOrDefaultAsync(s => s.Key == "payment.overdue_days");
-        var overdueDays = int.TryParse(setting?.Value, out var configuredDays) && configuredDays >= 0
-            ? configuredDays
-            : 30;
+        // One read per request, shared with the attendance screen through PeriodDueDate.
+        var overdueDays = await PeriodDueDate.ReadGraceDaysAsync(_uow);
 
         // 2. Load ALL data for this branch in bulk.
         //    A null branch means "every branch" (the dashboard's default view),
@@ -835,11 +832,10 @@ public class PaymentService : IPaymentService
                         if (from.HasValue && monthStart < from.Value) continue;
                         if (to.HasValue && monthStart > to.Value) continue;
 
-                        // The month's clock starts at its first session, but a student who
-                        // joined later cannot be late before he joined: the due date counts
-                        // from the later of the two, plus the configured grace days.
-                        var dueFrom = enrollment.EnrollDate > monthStart ? enrollment.EnrollDate : monthStart;
-                        var monthDueDate = dueFrom.AddDays(overdueDays);
+                        // Same rule as every other row, from the shared helper: the later
+                        // of the month's first session and his enrolment, plus grace.
+                        var monthDueDate = PeriodDueDate.LateAfter(
+                            null, monthStart, enrollment.EnrollDate, overdueDays)!.Value;
                         var monthDays = (int)Math.Floor((DateTime.UtcNow - monthStart).TotalDays);
 
                         handledDebtKeys.Add((enrollment.Id, periodLabelId));
@@ -881,16 +877,24 @@ public class PaymentService : IPaymentService
 
                     var daysSince = (int)Math.Floor((DateTime.UtcNow - referenceDate).TotalDays);
 
-                    // One definition of overdue, and it starts from the invoice:
-                    // late once the due date plus the configured grace days has passed
-                    // with money still outstanding. The old rule measured from the first
-                    // session date instead, so the Payments page, the dashboard and the
-                    // debt list could each call the same student overdue on a different day.
+                    // One definition of overdue, and it starts from the invoice: late once
+                    // the due date plus the configured grace days has passed with money
+                    // still outstanding. A payment with no due date of its own falls back
+                    // to the period's first session (or his enrolment, if later).
                     var earliestDue = enrollmentPeriodPayments.Min(p => p.DueDate);
+                    var hasInvoiceDue = earliestDue != default(DateTime);
 
-                    // A payment with no due date of its own falls back to the rule above.
-                    var effectiveDue = earliestDue == default(DateTime) ? referenceDate : earliestDue;
-                    var overdueFrom = effectiveDue.AddDays(overdueDays);
+                    // What the row reports as its due date stays as it always was: the
+                    // invoice's date, or the period reference date when it has none.
+                    var effectiveDue = hasInvoiceDue ? earliestDue : referenceDate;
+
+                    var overdueFrom = PeriodDueDate.LateAfter(
+                        hasInvoiceDue ? earliestDue : null,
+                        periodSessions is null || periodSessions.Count == 0
+                            ? null
+                            : periodSessions.Min(s => s.ScheduledDate),
+                        enrollment.EnrollDate,
+                        overdueDays) ?? referenceDate.AddDays(overdueDays);
                     var isOverdue = overdueFrom < DateTime.UtcNow;
 
                     handledDebtKeys.Add((enrollment.Id, periodLabelId));

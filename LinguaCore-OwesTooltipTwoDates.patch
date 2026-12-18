@@ -1,0 +1,136 @@
+From 8317d0d3cc56bbd8a24867cb7aed9e4baefb4ce3 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Fri, 18 Dec 2026 18:18:46 +0200
+Subject: [PATCH] The OWES tooltip names both dates: when it is due and when it
+ is late
+
+The response now carries the base due date (the invoice date, or the later of the period's first session and the enrolment) and the moment it becomes late (that date plus payment.overdue_days). The badge turns red on the second one, which is exactly what the debts list compares, and the tooltip shows both so the date on screen is never ambiguous.
+---
+ .../DTOs/Response/SessionResponse.cs          |  8 +++--
+ .../Services/Money/PeriodDueDate.cs           | 31 ++++++++++---------
+ .../Services/SessionService.cs                |  9 +++---
+ frontend/src/pages/Sessions.jsx               |  9 ++++--
+ 4 files changed, 33 insertions(+), 24 deletions(-)
+
+diff --git a/LinguaCore.Application/DTOs/Response/SessionResponse.cs b/LinguaCore.Application/DTOs/Response/SessionResponse.cs
+index 7870de1..8b89163 100644
+--- a/LinguaCore.Application/DTOs/Response/SessionResponse.cs
++++ b/LinguaCore.Application/DTOs/Response/SessionResponse.cs
+@@ -19,6 +19,8 @@ public record AttendanceResponse(
+     // received. A student owes when PeriodDue > PeriodPaid. Both are 0 when the
+     // session has no period, so the screen shows nothing rather than everyone.
+     decimal PeriodDue = 0m, decimal PeriodPaid = 0m,
+-    // The invoice's own due date, when a payment row exists for the period. Null means
+-    // nothing has been billed yet, so there is no date to be late against.
+-    DateTime? PeriodDueDate = null);
++    // When the period's money is due, before any grace: the invoice's own due date when
++    // one exists, otherwise the later of the period's first session and the enrolment.
++    DateTime? PeriodDueDate = null,
++    // That date plus payment.overdue_days: the moment the debts list calls it overdue.
++    DateTime? PeriodLateAfter = null);
+diff --git a/LinguaCore.Application/Services/Money/PeriodDueDate.cs b/LinguaCore.Application/Services/Money/PeriodDueDate.cs
+index 8b8a673..6728f9a 100644
+--- a/LinguaCore.Application/Services/Money/PeriodDueDate.cs
++++ b/LinguaCore.Application/Services/Money/PeriodDueDate.cs
+@@ -33,23 +33,26 @@ public static class PeriodDueDate
+     }
+ 
+     /// <summary>
+-    /// The date the money becomes late, or null when the period has nothing to count from.
++    /// The date the money is due, before any grace: the invoice's own due date when the
++    /// period has one, otherwise the later of the period's first session and the
++    /// student's enrolment. Null when the period has nothing to count from.
+     /// </summary>
+-    /// <param name="invoiceDueDate">The period's own invoice due date, when one exists.</param>
+-    /// <param name="firstSessionDate">The period's first non-cancelled session.</param>
+-    /// <param name="enrollDate">When this student joined the group.</param>
+-    /// <param name="graceDays">From <c>payment.overdue_days</c>.</param>
+-    public static DateTime? LateAfter(
+-        DateTime? invoiceDueDate, DateTime? firstSessionDate, DateTime enrollDate, int graceDays)
++    public static DateTime? Base(
++        DateTime? invoiceDueDate, DateTime? firstSessionDate, DateTime enrollDate)
+     {
+-        DateTime? from;
+         if (invoiceDueDate.HasValue && invoiceDueDate.Value != default)
+-            from = invoiceDueDate;
+-        else if (firstSessionDate.HasValue)
+-            from = enrollDate > firstSessionDate.Value ? enrollDate : firstSessionDate.Value;
+-        else
+-            from = null;
++            return invoiceDueDate;
+ 
+-        return from?.AddDays(graceDays);
++        if (!firstSessionDate.HasValue) return null;
++
++        return enrollDate > firstSessionDate.Value ? enrollDate : firstSessionDate.Value;
+     }
++
++    /// <summary>
++    /// The date the money becomes late: the base date plus the grace days. This is the
++    /// one both screens compare against, so neither can call a student late on its own.
++    /// </summary>
++    public static DateTime? LateAfter(
++        DateTime? invoiceDueDate, DateTime? firstSessionDate, DateTime enrollDate, int graceDays)
++        => Base(invoiceDueDate, firstSessionDate, enrollDate)?.AddDays(graceDays);
+ }
+diff --git a/LinguaCore.Application/Services/SessionService.cs b/LinguaCore.Application/Services/SessionService.cs
+index 75abdcb..926ccfb 100644
+--- a/LinguaCore.Application/Services/SessionService.cs
++++ b/LinguaCore.Application/Services/SessionService.cs
+@@ -770,8 +770,9 @@ public class SessionService : ISessionService
+             var invoiceDue = invoiceDueByEnrollment.TryGetValue(enrollment.Id, out var d)
+                 ? d
+                 : (DateTime?)null;
+-            var dueDate = PeriodDueDate.LateAfter(
+-                invoiceDue, periodFirstSession, enrollment.EnrollDate, graceDays);
++            var dueDate = Money.PeriodDueDate.Base(
++                invoiceDue, periodFirstSession, enrollment.EnrollDate);
++            var lateAfter = dueDate?.AddDays(graceDays);
+ 
+             if (attendanceMap.TryGetValue(enrollment.StudentId, out var attendance))
+             {
+@@ -779,14 +780,14 @@ public class SessionService : ISessionService
+                     attendance.Id, attendance.SessionId, attendance.StudentId,
+                     studentName, attendance.Status, attendance.Method,
+                     attendance.RecordedAt, attendance.Reverted, attendance.RevertReason,
+-                    due, paid, dueDate));
++                    due, paid, dueDate, lateAfter));
+             }
+             else
+             {
+                 result.Add(new AttendanceResponse(
+                     Guid.Empty, sessionId, enrollment.StudentId,
+                     studentName, "ABSENT", "MANUAL", DateTime.UtcNow, false, null,
+-                    due, paid, dueDate));
++                    due, paid, dueDate, lateAfter));
+             }
+         }
+ 
+diff --git a/frontend/src/pages/Sessions.jsx b/frontend/src/pages/Sessions.jsx
+index 114a1ec..61808cc 100644
+--- a/frontend/src/pages/Sessions.jsx
++++ b/frontend/src/pages/Sessions.jsx
+@@ -1123,14 +1123,17 @@ function AttendanceModal({ session, onClose }) {
+                       title={
+                         `Paid ${fmtMoney(r.periodPaid)} of ${fmtMoney(r.periodDue)}` +
+                         (r.periodDueDate
+-                          ? `, due ${new Date(r.periodDueDate).toLocaleDateString("en-GB")}`
+-                          : ", no invoice yet")
++                          ? ` · due ${new Date(r.periodDueDate).toLocaleDateString("en-GB")}`
++                          : "") +
++                        (r.periodLateAfter
++                          ? ` · late after ${new Date(r.periodLateAfter).toLocaleDateString("en-GB")}`
++                          : "")
+                       }
+                     >
+                       <Badge
+                         label={`OWES ${fmtMoney(balanceOf(r))}`}
+                         color={
+-                          r.periodDueDate && new Date(r.periodDueDate) < new Date()
++                          r.periodLateAfter && new Date(r.periodLateAfter) < new Date()
+                             ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                             : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                         }
+-- 
+2.34.1
+

@@ -14,4 +14,8 @@ public record SessionResponse(
 public record AttendanceResponse(
     Guid Id, Guid SessionId, Guid StudentId,
     string StudentName, string Status, string Method,
-    DateTime RecordedAt, bool Reverted, string? RevertReason);
+    DateTime RecordedAt, bool Reverted, string? RevertReason,
+    // What this student was billed for the session's period and what was actually
+    // received. A student owes when PeriodDue > PeriodPaid. Both are 0 when the
+    // session has no period, so the screen shows nothing rather than everyone.
+    decimal PeriodDue = 0m, decimal PeriodPaid = 0m);

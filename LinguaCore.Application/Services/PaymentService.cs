@@ -816,8 +816,55 @@ public class PaymentService : IPaymentService
                         ? pmts.Where(p => p.PeriodLabelId == periodLabelId).ToList()
                         : new List<Payment>();
 
-                    // No payment at all for this enrollment+period → no debt row
-                    if (!enrollmentPeriodPayments.Any()) continue;
+                    // No payment at all for this enrollment+period. The month still
+                    // exists because the group teaches it: its first session starts the
+                    // debt for everyone who was already enrolled then. Nothing is written
+                    // to Payments - this row is computed on read, so a student who has
+                    // paid nothing never gets a phantom payment row.
+                    if (!enrollmentPeriodPayments.Any())
+                    {
+                        if (periodSessions is null || periodSessions.Count == 0) continue;
+                        if (enrollment.IsPartial) continue;
+                        if (enrollment.EffectiveFee <= 0) continue;
+
+                        // Every student enrolled in the month carries it, including one
+                        // who joined after its first session: the month belongs to the
+                        // group, not to the student, so a late joiner with nothing paid
+                        // shows as overdue straight away.
+                        var monthStart = periodSessions.Min(s => s.ScheduledDate);
+                        if (from.HasValue && monthStart < from.Value) continue;
+                        if (to.HasValue && monthStart > to.Value) continue;
+
+                        // The month's clock starts at its first session, but a student who
+                        // joined later cannot be late before he joined: the due date counts
+                        // from the later of the two, plus the configured grace days.
+                        var dueFrom = enrollment.EnrollDate > monthStart ? enrollment.EnrollDate : monthStart;
+                        var monthDueDate = dueFrom.AddDays(overdueDays);
+                        var monthDays = (int)Math.Floor((DateTime.UtcNow - monthStart).TotalDays);
+
+                        handledDebtKeys.Add((enrollment.Id, periodLabelId));
+
+                        result.Add(new PaymentDebtResponse(
+                            enrollment.Id,
+                            enrollment.StudentId,
+                            enrollment.Student?.Person is null ? "" :
+                                $"{enrollment.Student.Person.FirstName} {enrollment.Student.Person.LastName}",
+                            group.Id,
+                            group.Name,
+                            group.PaymentStrategy ?? "MONTHLY",
+                            group.LanguageLevel?.Language?.Name ?? "",
+                            group.LanguageLevel?.Level?.Code ?? "",
+                            periodLabelId,
+                            periodLabel?.Name ?? "",
+                            enrollment.EffectiveFee,
+                            0m,
+                            enrollment.EffectiveFee,
+                            monthStart,
+                            monthDays,
+                            monthDueDate < DateTime.UtcNow,
+                            monthDueDate));
+                        continue;
+                    }
 
                     var totalDue = enrollmentPeriodPayments.Sum(p => p.AmountDue);
                     var totalPaid = enrollmentPeriodPayments.Sum(p => p.AmountPaid);
@@ -880,8 +927,11 @@ public class PaymentService : IPaymentService
 
                 var statusName = enrollment.EnrollStatus?.Name ?? "";
                 if (_excludedFromExpected.Contains(statusName)) continue;
-                if (enrollment.IsPartial || statusName.Equals("PENDING", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                if (enrollment.IsPartial) continue;
+
+                // PENDING is a debtor too: once the enrollment exists the student owes,
+                // and stays owing until the first payment. It used to be skipped here,
+                // which hid exactly the students who had paid nothing at all.
 
                 // ── Skip scholarship enrollments (EffectiveFee = 0) — nothing owed ────
                 if (enrollment.EffectiveFee <= 0) continue;

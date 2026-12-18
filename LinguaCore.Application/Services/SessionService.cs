@@ -646,30 +646,44 @@ public class SessionService : ISessionService
     public async Task<ApiResponse<IEnumerable<AttendanceResponse>>> GetAttendanceBySessionAsync(Guid sessionId)
     {
         // Keep the original contract: an unknown session id is a failure, not an empty list.
-        var sessionExists = await _uow.Repository<Session>().Query()
+        // The group and the period come from the same read, so the money query below
+        // needs no second trip for them.
+        var sessionInfo = await _uow.Repository<Session>().Query()
             .AsNoTracking()
-            .AnyAsync(s => s.Id == sessionId);
-        if (!sessionExists)
+            .Where(s => s.Id == sessionId)
+            .Select(s => new { s.GroupId, s.PeriodLabelId })
+            .FirstOrDefaultAsync();
+        if (sessionInfo is null)
             return ApiResponse<IEnumerable<AttendanceResponse>>.Fail("Session not found.");
 
         // FIX: Pure SQL projections - NO entity materialization, NO ChangeTracker.
-        // GroupBy and deduplication happen in SQL, not in LINQ-to-Objects.
 
-        // Query 1: Get ACTIVE/PENDING enrollments (deduplicated by StudentId) as pure projections
+        // Query 1: the group's open enrollments. ACTIVE and PENDING: a student who is
+        // enrolled but has not paid yet still sits in this group, so they belong on the
+        // list (and, when they owe, in the banner).
         var enrollmentData = await _uow.Repository<Enrollment>().Query()
             .AsNoTracking()
-            .Where(e => e.Group.Sessions.Any(s => s.Id == sessionId) &&
+            .Where(e => e.GroupId == sessionInfo.GroupId &&
                         (e.EnrollStatus.Name == "ACTIVE" || e.EnrollStatus.Name == "PENDING"))
             .Select(e => new
             {
-                StudentId = e.StudentId,
+                e.Id,
+                e.StudentId,
                 FirstName = e.Student.Person.FirstName,
-                LastName = e.Student.Person.LastName
+                LastName = e.Student.Person.LastName,
+                e.EffectiveFee,
+                e.EnrollDate,
             })
-            .Distinct()  // SQL DISTINCT, done server-side
-            // DISTINCT has no inherent order: sort explicitly so the student list is stable.
             .OrderBy(x => x.FirstName).ThenBy(x => x.LastName).ThenBy(x => x.StudentId)
             .ToListAsync();
+
+        // One row per student, as before: when a student holds more than one open
+        // enrollment in the group, the newest one is the one that counts for money.
+        var enrollments = enrollmentData
+            .GroupBy(e => e.StudentId)
+            .Select(g => g.OrderByDescending(e => e.EnrollDate).ThenByDescending(e => e.Id).First())
+            .OrderBy(e => e.FirstName).ThenBy(e => e.LastName).ThenBy(e => e.StudentId)
+            .ToList();
 
         // Query 2: Get attendance records as pure projections (no entities)
         var attendanceData = await _uow.Repository<AttendanceRecord>().Query()
@@ -688,26 +702,64 @@ public class SessionService : ISessionService
             })
             .ToListAsync();
 
+        // Query 3: what the group was billed and what it actually received for this
+        // session's period. Same rule as the debts list: money received counts by
+        // AmountPaid, compared against AmountDue (never the group fee), so a discount is
+        // already inside the numbers. A session with no period answers nothing, so every
+        // student stays at 0/0 and the screen shows no banner instead of flagging all.
+        var moneyByEnrollment = new Dictionary<Guid, (decimal Due, decimal Paid)>();
+        if (sessionInfo.PeriodLabelId != Guid.Empty)
+        {
+            var periodPayments = await _uow.Repository<Payment>().Query()
+                .AsNoTracking()
+                .Where(p => p.Enrollment.GroupId == sessionInfo.GroupId &&
+                            p.PeriodLabelId == sessionInfo.PeriodLabelId)
+                .Select(p => new { p.EnrollmentId, p.AmountDue, p.AmountPaid })
+                .ToListAsync();
+
+            moneyByEnrollment = periodPayments
+                .GroupBy(p => p.EnrollmentId)
+                .ToDictionary(
+                    g => g.Key,
+                    g => (Due: g.Sum(x => x.AmountDue), Paid: g.Sum(x => x.AmountPaid)));
+        }
+
         // Build result from pure projections (zero entity tracking)
         var attendanceMap = attendanceData.ToDictionary(a => a.StudentId);
         var result = new List<AttendanceResponse>();
 
-        foreach (var enrollment in enrollmentData)
+        foreach (var enrollment in enrollments)
         {
             var studentName = $"{enrollment.FirstName} {enrollment.LastName}";
+
+            // No invoice for the period yet: the student owes their effective fee, which
+            // is what the debts list does for a student who has paid nothing. A fee of 0
+            // (a scholarship, or a group with no fee such as an exams-only group) owes
+            // nothing and never appears in the banner. A session with no period has no
+            // month to owe for, so it reports 0/0 and the banner stays hidden.
+            // Same rule as the debts list: the month belongs to the group, so every
+            // student enrolled in it carries it, including one who joined after its
+            // first session.
+            var (due, paid) = sessionInfo.PeriodLabelId == Guid.Empty
+                ? (0m, 0m)
+                : moneyByEnrollment.TryGetValue(enrollment.Id, out var money)
+                    ? money
+                    : (enrollment.EffectiveFee, 0m);
 
             if (attendanceMap.TryGetValue(enrollment.StudentId, out var attendance))
             {
                 result.Add(new AttendanceResponse(
                     attendance.Id, attendance.SessionId, attendance.StudentId,
                     studentName, attendance.Status, attendance.Method,
-                    attendance.RecordedAt, attendance.Reverted, attendance.RevertReason));
+                    attendance.RecordedAt, attendance.Reverted, attendance.RevertReason,
+                    due, paid));
             }
             else
             {
                 result.Add(new AttendanceResponse(
                     Guid.Empty, sessionId, enrollment.StudentId,
-                    studentName, "ABSENT", "MANUAL", DateTime.UtcNow, false, null));
+                    studentName, "ABSENT", "MANUAL", DateTime.UtcNow, false, null,
+                    due, paid));
             }
         }
 

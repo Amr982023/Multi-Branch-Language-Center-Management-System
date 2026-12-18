@@ -983,6 +983,11 @@ function AttendanceModal({ session, onClose }) {
     (a) => a.status === "PRESENT" && !a.reverted,
   ).length;
 
+  // Students who still owe for this session's period: billed more than was received.
+  // Both numbers come with the attendance rows, so this costs no extra request.
+  const balanceOf = (r) =>
+    Number(r.periodDue ?? 0) - Number(r.periodPaid ?? 0);
+
   return (
     <Modal
       open
@@ -1070,7 +1075,21 @@ function AttendanceModal({ session, onClose }) {
       {!qrMode && (
         <Table
           columns={[
-            { key: "studentName", label: "Student" },
+            {
+              key: "studentName",
+              label: "Student",
+              render: (r) => (
+                <div className="flex items-center gap-2">
+                  <span>{r.studentName}</span>
+                  {balanceOf(r) > 0 && (
+                    <Badge
+                      label="OWES"
+                      color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                    />
+                  )}
+                </div>
+              ),
+            },
             {
               key: "status",
               label: "Status",

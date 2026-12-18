@@ -835,9 +835,11 @@ public class PaymentService : IPaymentService
                         if (from.HasValue && monthStart < from.Value) continue;
                         if (to.HasValue && monthStart > to.Value) continue;
 
-                        // Due date is the month's first session plus the configured grace
-                        // days; once that has passed the month is overdue.
-                        var monthDueDate = monthStart.AddDays(overdueDays);
+                        // The month's clock starts at its first session, but a student who
+                        // joined later cannot be late before he joined: the due date counts
+                        // from the later of the two, plus the configured grace days.
+                        var dueFrom = enrollment.EnrollDate > monthStart ? enrollment.EnrollDate : monthStart;
+                        var monthDueDate = dueFrom.AddDays(overdueDays);
                         var monthDays = (int)Math.Floor((DateTime.UtcNow - monthStart).TotalDays);
 
                         handledDebtKeys.Add((enrollment.Id, periodLabelId));

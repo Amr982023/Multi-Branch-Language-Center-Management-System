@@ -209,20 +209,25 @@ public class AttendanceDebtTests
         using var world = new TestWorld().WithGroup();
         await TakePaymentAsync(world, world.EnrollmentId, 2400m, 2400m);
 
-        var firstSession = new DateTime(2026, 2, 1, 9, 0, 0, DateTimeKind.Utc);
+        // The month started 20 days ago; he joined yesterday, so he cannot be late yet.
+        var firstSession = DateTime.UtcNow.Date.AddDays(-20);
+        var enrollDate = DateTime.UtcNow.Date.AddDays(-1);
         var (period, _) = AddMonth(world, "Second Month", firstSession);
 
-        // Joined in the middle of that month, paid nothing for it.
         var late = AddEnrollment(world, "Late", "Joiner", TestWorld.PendingStatus, 2400m,
-            enrollDate: new DateTime(2026, 2, 15, 0, 0, 0, DateTimeKind.Utc));
+            enrollDate: enrollDate);
 
         var debts = (await world.Payments.GetDebtsByBranchAsync(world.BranchId)).Data!.ToList();
 
         var row = Assert.Single(debts, d => d.PeriodLabelId == period.Id && d.EnrollmentId == late.Id);
+        Assert.Equal(2400m, row.EffectiveFee);
         Assert.Equal(2400m, row.Balance);
-        // The month's clock started at the group's first session, not at his enrolment.
+        // The row still reports the month's first session...
         Assert.Equal(firstSession, row.FirstSessionDate);
-        Assert.True(row.IsOverdue);
+        // ...but the clock that can make him late starts at his own enrolment date.
+        Assert.NotNull(row.DueDate);
+        Assert.True(row.DueDate > enrollDate);
+        Assert.False(row.IsOverdue);
     }
 
     [Fact]

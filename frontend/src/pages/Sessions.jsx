@@ -32,6 +32,8 @@ import {
   CalendarDays,
   RotateCcw,
   CheckCircle,
+  AlertTriangle,
+  X,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
@@ -803,6 +805,12 @@ function AttendanceModal({ session, onClose }) {
   const qc = useQueryClient();
   const { userId } = useAuthStore();
   const [qrMode, setQrMode] = useState(false);
+  // The confirmation card for the card that was just scanned. A clean student is
+  // marked and the card clears itself; a debtor is not marked and it stays until
+  // the secretary deals with him or the next card is scanned.
+  const [scanResult, setScanResult] = useState(null);
+  const scanClearTimer = useRef(null);
+  const lastScan = useRef({ code: null, at: 0 });
   const [feedback, setFeedback] = useState(null);
   const [cameraError, setCameraError] = useState(null);
   const scannerRef = useRef(null);
@@ -834,10 +842,33 @@ function AttendanceModal({ session, onClose }) {
     } catch {}
   };
 
-  const showFeedback = (ok, msg) => {
+  const showFeedback = (ok, msg, { silent = false } = {}) => {
     setFeedback({ ok, msg });
-    playSound(ok);
+    if (!silent) playSound(ok);
     setTimeout(() => setFeedback(null), 2500);
+  };
+
+  // Two sounds the secretary can tell apart without looking: a short rising chime
+  // when the attendance is actually written, and a low triple buzz when the scan is
+  // refused because the student owes. No speech, both under half a second.
+  const playRefused = () => {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const now = ctx.currentTime;
+      [0, 0.16, 0.32].forEach((offset) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.type = "square";
+        osc.frequency.setValueAtTime(220, now + offset);
+        gain.gain.setValueAtTime(0.0001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.22, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.11);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.12);
+      });
+    } catch {}
   };
 
   const { data: attRes, refetch } = useQuery({
@@ -851,9 +882,12 @@ function AttendanceModal({ session, onClose }) {
     onSuccess: (res) => {
       qc.removeQueries(["att", session.id]);
       refetch();
+      const markedStatus = (res.data?.data?.status || "").toUpperCase();
       showFeedback(
         true,
-        `✓ ${res.data?.data?.studentName || ""} marked present`,
+        `✓ ${res.data?.data?.studentName || ""} marked ${
+          markedStatus === "ABSENT" ? "absent" : "present"
+        }`,
       );
     },
     onError: (e) => showFeedback(false, e.response?.data?.message || "Failed"),
@@ -865,13 +899,30 @@ function AttendanceModal({ session, onClose }) {
       qc.removeQueries(["att", session.id]);
       refetch();
       isScanning.current = false;
-      showFeedback(
-        true,
-        `✓ ${res.data?.data?.studentName || "Student"} marked present`,
-      );
+      if (res.data?.data?.marked) {
+        showFeedback(
+          true,
+          `✓ ${res.data.data.studentName || "Student"} marked present`,
+        );
+      } else {
+        // Refused because he owes: the low buzz, and the card stays on screen.
+        playRefused();
+      }
+      const data = res.data?.data;
+      if (data) {
+        setScanResult(data);
+        clearTimeout(scanClearTimer.current);
+        // A clean student clears himself and the queue moves on. A debtor stays on
+        // screen until she registers him by hand or the next card arrives.
+        if (data.marked) {
+          scanClearTimer.current = setTimeout(() => setScanResult(null), 2000);
+        }
+      }
+      // Re-arm for the next card: the guard only stops the same frame from
+      // firing twice, it must not keep the scanner blocked.
       setTimeout(() => {
         isScanning.current = false;
-      }, 2500);
+      }, 1200);
     },
     onError: (e) => {
       isScanning.current = false;
@@ -891,52 +942,99 @@ function AttendanceModal({ session, onClose }) {
       toast.error(e.response?.data?.message || "Failed to revert"),
   });
 
+  // One serialised start/stop chain. html5-qrcode throws "Cannot transition to a
+  // new state" when a new scanner starts on the element before the previous stop
+  // has finished, and that is what made the camera drop out mid-session.
+  const scannerChain = useRef(Promise.resolve());
+
   useEffect(() => {
+    let cancelled = false;
+
+    const stopScanner = () =>
+      (scannerChain.current = scannerChain.current
+        .then(async () => {
+          const scanner = scannerRef.current;
+          scannerRef.current = null;
+          if (!scanner) return;
+          try {
+            await scanner.stop();
+          } catch {
+            /* already stopped */
+          }
+          try {
+            scanner.clear();
+          } catch {
+            /* element already gone */
+          }
+        })
+        .catch(() => {}));
+
     if (!qrMode) {
-      if (scannerRef.current) {
-        scannerRef.current
-          .stop()
-          .catch(() => {})
-          .finally(() => {
-            scannerRef.current = null;
-          });
-      }
+      stopScanner();
+      isScanning.current = false;
       return;
     }
+
     setCameraError(null);
     const timeout = setTimeout(() => {
-      if (!scannerRef.current)
+      if (!scannerRef.current && !cancelled)
         setCameraError("Camera not available or permission denied.");
-    }, 5000);
+    }, 6000);
+
     const el = document.getElementById("qr-reader");
     if (!el) {
       clearTimeout(timeout);
       setCameraError("Scanner element not found.");
       return;
     }
-    const scanner = new Html5Qrcode("qr-reader");
-    scanner
-      .start(
-        { facingMode: "environment" },
-        { fps: 10, qrbox: { width: 250, height: 250 } },
-        (decodedText) => {
-          if (isScanning.current) return;
-          isScanning.current = true;
-          clearTimeout(timeout);
-          qrMut.mutate({
-            qrCode: decodedText,
-            sessionId: session.id,
-            recordedBy: userId,
-          });
-        },
-        () => {},
-      )
-      .then(() => {
+
+    // Always start from a clean element: a leftover canvas from a previous
+    // session is what leaves the preview black after re-opening the modal.
+    el.innerHTML = "";
+
+    scannerChain.current = scannerChain.current
+      .then(async () => {
+        if (cancelled) return;
+        const scanner = new Html5Qrcode("qr-reader");
+        await scanner.start(
+          { facingMode: "environment" },
+          {
+            fps: 15,
+            qrbox: { width: 260, height: 260 },
+            aspectRatio: 1.0,
+            disableFlip: true,
+            experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+          },
+          (decodedText) => {
+            if (isScanning.current || cancelled) return;
+            // The same card sitting in front of the lens must not fire every frame.
+            const now = Date.now();
+            if (
+              decodedText === lastScan.current.code &&
+              now - lastScan.current.at < 4000
+            )
+              return;
+            lastScan.current = { code: decodedText, at: now };
+            isScanning.current = true;
+            clearTimeout(timeout);
+            qrMut.mutate({
+              qrCode: decodedText,
+              sessionId: session.id,
+              recordedBy: userId,
+            });
+          },
+          () => {},
+        );
+        if (cancelled) {
+          await scanner.stop().catch(() => {});
+          return;
+        }
         clearTimeout(timeout);
         scannerRef.current = scanner;
       })
       .catch((err) => {
         clearTimeout(timeout);
+        if (cancelled) return;
         setCameraError(
           err?.message?.includes("Permission")
             ? "Camera permission denied. Please allow camera access."
@@ -945,22 +1043,18 @@ function AttendanceModal({ session, onClose }) {
               : "Camera not available: " + (err?.message || err),
         );
       });
+
     return () => {
+      cancelled = true;
       clearTimeout(timeout);
-      if (scannerRef.current) {
-        scannerRef.current
-          .stop()
-          .catch(() => {})
-          .finally(() => {
-            scannerRef.current = null;
-          });
-      }
+      stopScanner();
     };
   }, [qrMode]);
 
   useEffect(() => {
     return () => {
       if (scannerRef.current) scannerRef.current.stop().catch(() => {});
+      clearTimeout(scanClearTimer.current);
     };
   }, []);
 
@@ -1008,6 +1102,7 @@ function AttendanceModal({ session, onClose }) {
   }, [attendance, oweFirst]);
 
   return (
+    <>
     <Modal
       open
       onClose={() => {
@@ -1091,6 +1186,55 @@ function AttendanceModal({ session, onClose }) {
         </div>
       )}
 
+      {scanResult && (
+        <div
+          className={`mb-4 rounded-xl border px-3 py-2.5 flex items-center gap-3 ${
+            scanResult.marked
+              ? "bg-green-50 border-green-200 dark:bg-green-900/20 dark:border-green-800"
+              : "bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800"
+          }`}
+        >
+          <div
+            className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 ${
+              scanResult.marked
+                ? "bg-green-100 dark:bg-green-900/40"
+                : "bg-red-100 dark:bg-red-900/40"
+            }`}
+          >
+            {scanResult.marked ? (
+              <CheckCircle size={18} className="text-green-600" />
+            ) : (
+              <AlertTriangle size={18} className="text-red-600" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold text-sm text-gray-800 dark:text-gray-100 truncate">
+              {scanResult.studentName}
+            </p>
+            <p
+              className={`text-xs font-medium ${
+                scanResult.marked
+                  ? "text-green-700 dark:text-green-400"
+                  : "text-red-700 dark:text-red-400"
+              }`}
+            >
+              {scanResult.marked
+                ? "Marked present"
+                : `Owes ${fmtMoney(scanResult.balance)} EGP — not marked, register him manually`}
+            </p>
+          </div>
+          {!scanResult.marked && (
+            <button
+              onClick={() => setScanResult(null)}
+              className="text-red-400 hover:text-red-600 p-1 rounded"
+              title="Dismiss"
+            >
+              <X size={16} />
+            </button>
+          )}
+        </div>
+      )}
+
       {!qrMode && owingRows.length > 0 && (
         <div className="flex items-center justify-between gap-3 mb-2 text-sm">
           <span className="text-amber-700 dark:text-amber-300 font-medium">
@@ -1149,13 +1293,23 @@ function AttendanceModal({ session, onClose }) {
               render: (r) => (
                 <div className="flex flex-col items-start gap-1">
                   <Badge
-                    label={r.reverted ? "REVERTED" : r.status}
+                    label={
+                      r.reverted
+                        ? "REVERTED"
+                        : !r.id || r.id === "00000000-0000-0000-0000-000000000000"
+                          ? "NOT MARKED"
+                          : r.status === "PRESENT"
+                            ? "PRESENT"
+                            : "ABSENT"
+                    }
                     color={
                       r.reverted
                         ? "bg-gray-100 text-gray-500"
-                        : r.status === "PRESENT"
-                          ? "bg-green-100 text-green-700"
-                          : "bg-red-100 text-red-700"
+                        : !r.id || r.id === "00000000-0000-0000-0000-000000000000"
+                          ? "bg-gray-100 text-gray-500"
+                          : r.status === "PRESENT"
+                            ? "bg-green-100 text-green-700"
+                            : "bg-red-100 text-red-700"
                     }
                   />
                   {r.reverted && r.revertReason && (
@@ -1169,37 +1323,48 @@ function AttendanceModal({ session, onClose }) {
             {
               key: "actions",
               label: "",
-              render: (r) => (
-                <div className="flex gap-2">
-                  {!isCompleted && !r.reverted && r.status === "ABSENT" && (
-                    <Button
-                      variant="secondary"
-                      onClick={() =>
-                        markMut.mutate({
-                          studentId: r.studentId,
-                          sessionId: session.id,
-                          status: "PRESENT",
-                          method: "MANUAL",
-                          recordedBy: userId,
-                        })
-                      }
-                    >
-                      Mark Present
-                    </Button>
-                  )}
-                  {!isCompleted && !r.reverted && r.status === "PRESENT" && (
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        setRevertTarget(r);
-                        setRevertReason("");
-                      }}
-                    >
-                      Revert
-                    </Button>
-                  )}
-                </div>
-              ),
+              render: (r) => {
+                // Two controls at most, never three. A PRESENT row offers Mark Absent
+                // next to Revert; a reverted row offers both marks again, because the
+                // write reuses the same row and clears the revert flags on it.
+                const mark = (status) =>
+                  markMut.mutate({
+                    studentId: r.studentId,
+                    sessionId: session.id,
+                    status,
+                    method: "MANUAL",
+                    recordedBy: userId,
+                  });
+
+                return (
+                  <div className="flex gap-2">
+                    {!isCompleted && (r.reverted || r.status === "ABSENT") && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => mark("PRESENT")}
+                      >
+                        Mark Present
+                      </Button>
+                    )}
+                    {!isCompleted && (r.reverted || r.status === "PRESENT") && (
+                      <Button variant="secondary" onClick={() => mark("ABSENT")}>
+                        Mark Absent
+                      </Button>
+                    )}
+                    {!isCompleted && !r.reverted && r.status === "PRESENT" && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setRevertTarget(r);
+                          setRevertReason("");
+                        }}
+                      >
+                        Revert
+                      </Button>
+                    )}
+                  </div>
+                );
+              },
             },
           ]}
           data={rows}
@@ -1239,6 +1404,7 @@ function AttendanceModal({ session, onClose }) {
         </Modal>
       )}
     </Modal>
+    </>
   );
 }
 

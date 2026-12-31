@@ -669,10 +669,10 @@ function SessionViewModal({ session, onClose }) {
   const presentCount = attendance.filter(
     (a) => a.status === "PRESENT" && !a.reverted,
   ).length;
-  const absentCount = attendance.filter(
-    (a) => a.status === "ABSENT" || a.reverted,
-  ).length;
   const totalCount = attendance.length;
+  // Everyone the row does not show as green is absent in the totals: an unmarked
+  // student reads ABSENT in the table, so he is counted here and never in neither.
+  const absentCount = totalCount - presentCount;
 
   const InfoRow = ({ label, value }) => (
     <div className="flex items-start gap-2 py-2.5 border-b dark:border-gray-700 last:border-0">
@@ -1296,20 +1296,16 @@ function AttendanceModal({ session, onClose }) {
                     label={
                       r.reverted
                         ? "REVERTED"
-                        : !r.id || r.id === "00000000-0000-0000-0000-000000000000"
-                          ? "NOT MARKED"
-                          : r.status === "PRESENT"
-                            ? "PRESENT"
-                            : "ABSENT"
+                        : r.status === "PRESENT"
+                          ? "PRESENT"
+                          : "ABSENT"
                     }
                     color={
                       r.reverted
                         ? "bg-gray-100 text-gray-500"
-                        : !r.id || r.id === "00000000-0000-0000-0000-000000000000"
-                          ? "bg-gray-100 text-gray-500"
-                          : r.status === "PRESENT"
-                            ? "bg-green-100 text-green-700"
-                            : "bg-red-100 text-red-700"
+                        : r.status === "PRESENT"
+                          ? "bg-green-100 text-green-700"
+                          : "bg-red-100 text-red-700"
                     }
                   />
                   {r.reverted && r.revertReason && (

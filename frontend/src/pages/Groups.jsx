@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import toast from "react-hot-toast";
+import { useNavigate } from "react-router-dom";
 import {
   groupsApi,
   lookupsApi,
@@ -40,6 +41,7 @@ import {
   UserX,
   ChevronLeft,
   ChevronRight,
+  QrCode as QrIcon,
 } from "lucide-react";
 
 const PAGE_SIZE = 20;
@@ -957,6 +959,7 @@ function EarlyExitForm({ enrollment, paymentMethods = [], onSubmit, loading }) {
 
 // ── GroupDetail ───────────────────────────────────────────────────────────────
 function GroupDetail({ group, onClose, instructors = [], branchId }) {
+  const navigate = useNavigate();
   const [tab, setTab] = useState("enrollments");
   const [changeInstr, setChangeInstr] = useState(false);
   const [enrollModal, setEnrollModal] = useState(false);
@@ -1187,7 +1190,21 @@ function GroupDetail({ group, onClose, instructors = [], branchId }) {
       />
 
       {tab === "enrollments" && (
-        <Table
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-xs text-gray-500">
+              Print a QR card for every student in the group, or one from the row
+              action.
+            </p>
+            <Button
+              variant="secondary"
+              icon={QrIcon}
+              onClick={() => navigate(`/groups/${group.id}/cards`)}
+            >
+              Print cards
+            </Button>
+          </div>
+          <Table
           columns={[
             { key: "studentName", label: "Student" },
             {
@@ -1242,11 +1259,27 @@ function GroupDetail({ group, onClose, instructors = [], branchId }) {
                 />
               ),
             },
+            {
+              key: "card",
+              label: "Card",
+              render: (r) => (
+                <button
+                  onClick={() =>
+                    navigate(`/groups/${group.id}/cards?student=${r.studentId}`)
+                  }
+                  className="p-1.5 rounded-lg text-gray-500 hover:text-[#1A3C6E] hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
+                  title="Print this student's QR card"
+                >
+                  <QrIcon size={14} />
+                </button>
+              ),
+            },
             { key: "action", label: "Action", render: renderActionCell },
           ]}
           data={enrollments}
           emptyMsg="No enrollments yet."
         />
+        </div>
       )}
 
       {tab === "sessions" && (

@@ -28,6 +28,17 @@ public class StudentsController : ControllerBase
         return result.Success ? Ok(result) : NotFound(result);
     }
 
+    /// <summary>
+    /// The sessions this student was marked in - present or absent - newest first.
+    /// </summary>
+    [HttpGet("{id}/attendance")]
+    [Authorize(Policy = PermissionPolicies.AttendanceRead)]
+    public async Task<IActionResult> GetAttendance(Guid id)
+    {
+        var result = await _service.GetAttendanceAsync(id);
+        return result.Success ? Ok(result) : NotFound(result);
+    }
+
     [HttpGet("branch/{branchId}/paged")]
     [Authorize(Policy = PermissionPolicies.StudentsRead)]
     public async Task<IActionResult> GetByBranchPaged(Guid branchId, [FromQuery] StudentFilterRequest filter)

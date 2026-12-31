@@ -28,6 +28,18 @@ public class GroupsController : ControllerBase
         return result.Success ? Ok(result) : NotFound(result);
     }
 
+    /// <summary>
+    /// Everything a printed student card needs, for every student in the group
+    /// (or one student when studentId is given).
+    /// </summary>
+    [HttpGet("{id}/cards")]
+    [Authorize(Policy = PermissionPolicies.GroupsRead)]
+    public async Task<IActionResult> GetCards(Guid id, [FromQuery] Guid? studentId = null)
+    {
+        var result = await _service.GetCardsAsync(id, studentId);
+        return result.Success ? Ok(result) : NotFound(result);
+    }
+
     [HttpGet("branch/{branchId}/paged")]
     [Authorize(Policy = PermissionPolicies.GroupsRead)]
     public async Task<IActionResult> GetByBranchPaged(Guid branchId, [FromQuery] GroupFilterRequest filter)

@@ -13,7 +13,7 @@ public interface ISessionService
     Task<ApiResponse<IEnumerable<SessionResponse>>> GetByHallAsync(Guid hallId, DateTime? from, DateTime? to);
     Task<ApiResponse<IEnumerable<SessionResponse>>> GetByZoomAccountAsync(Guid zoomId, DateTime? from, DateTime? to);
     Task<ApiResponse<AttendanceResponse>> MarkAttendanceAsync(MarkAttendanceRequest request);
-    Task<ApiResponse<AttendanceResponse>> QrAttendanceAsync(QrAttendanceRequest request);
+    Task<ApiResponse<QrAttendanceResponse>> QrAttendanceAsync(QrAttendanceRequest request);
     Task<ApiResponse<bool>> RevertAttendanceAsync(RevertAttendanceRequest request);
     Task<ApiResponse<IEnumerable<AttendanceResponse>>> GetAttendanceBySessionAsync(Guid sessionId);
     Task<ApiResponse<int>> GetNextSessionNumberAsync(Guid groupId, Guid periodLabelId);

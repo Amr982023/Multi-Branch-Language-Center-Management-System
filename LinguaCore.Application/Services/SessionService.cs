@@ -12,10 +12,14 @@ public class SessionService : ISessionService
 {
     private readonly IUnitOfWork _uow;
     private readonly INotificationService _notifications;
-    public SessionService(IUnitOfWork uow, INotificationService notifications)
+    private readonly IPaymentService _payments;
+
+    public SessionService(
+        IUnitOfWork uow, INotificationService notifications, IPaymentService payments)
     {
          _uow = uow;
          _notifications = notifications;                        // ? ADD
+         _payments = payments;                                  // the owes rule, not a copy
     }
 
     // LinguaCore.Application.Services/SessionService.cs — CreateAsync method replacement
@@ -580,15 +584,50 @@ public class SessionService : ISessionService
 
     public async Task<ApiResponse<AttendanceResponse>> MarkAttendanceAsync(MarkAttendanceRequest req)
     {
-        var existing = await _uow.Attendances.GetBySessionAndStudentAsync(req.SessionId, req.StudentId);
+        var status = (req.Status ?? "").Trim().ToUpperInvariant();
+        if (status != "PRESENT" && status != "ABSENT")
+            return ApiResponse<AttendanceResponse>.Fail(
+                "Status must be PRESENT or ABSENT.");
+
+        // One row per student per session (the unique index enforces it). A second mark
+        // corrects the first instead of failing, and a reverted row is reused rather
+        // than inserted again - which is what used to throw on the unique index.
+        var existing = await _uow.Repository<AttendanceRecord>()
+            .FirstOrDefaultAsync(a => a.SessionId == req.SessionId && a.StudentId == req.StudentId);
+
         if (existing is not null)
-            return ApiResponse<AttendanceResponse>.Fail("Attendance already recorded for this student in this session.");
+        {
+            existing.Status = status;
+            if (!string.IsNullOrWhiteSpace(req.Method)) existing.Method = req.Method;
+            existing.RecordedAt = DateTime.UtcNow;
+            existing.RecordedBy = req.RecordedBy;
+            existing.Reverted = false;
+            existing.RevertReason = null;
+            existing.RevertedBy = null;
+            _uow.Attendances.Update(existing);
+            await _uow.SaveChangesAsync();
+
+            var existingName = await _uow.Repository<Student>().Query()
+                .AsNoTracking()
+                .Where(s => s.Id == req.StudentId)
+                .Select(s => new { s.Person.FirstName, s.Person.LastName })
+                .FirstOrDefaultAsync();
+            var existingNameStr = existingName is null
+                ? ""
+                : $"{existingName.FirstName} {existingName.LastName}";
+
+            return ApiResponse<AttendanceResponse>.Ok(new AttendanceResponse(
+                existing.Id, existing.SessionId, existing.StudentId,
+                existingNameStr,
+                existing.Status, existing.Method, existing.RecordedAt,
+                existing.Reverted, existing.RevertReason));
+        }
 
         var record = new AttendanceRecord
         {
             SessionId = req.SessionId,
             StudentId = req.StudentId,
-            Status = req.Status,
+            Status = status,
             Method = req.Method,
             RecordedAt = DateTime.UtcNow,
             RecordedBy = req.RecordedBy, // ?  req.StudentId
@@ -611,23 +650,57 @@ public class SessionService : ISessionService
             record.Status, record.Method, record.RecordedAt, record.Reverted, record.RevertReason));
     }
 
-    public async Task<ApiResponse<AttendanceResponse>> QrAttendanceAsync(QrAttendanceRequest req)
+    /// <summary>
+    /// One card scan. A student who owes nothing is marked present here and now.
+    /// A student who owes money is left unmarked - the scan only reports the debt,
+    /// and the secretary decides whether to register him by hand.
+    /// The debt comes from the same rule the debts list and the profile use.
+    /// </summary>
+    public async Task<ApiResponse<QrAttendanceResponse>> QrAttendanceAsync(QrAttendanceRequest req)
     {
         var student = await _uow.Students.GetByQrCodeAsync(req.QrCode);
-        if (student is null) return ApiResponse<AttendanceResponse>.Fail("Invalid QR code.");
+        if (student is null)
+            return ApiResponse<QrAttendanceResponse>.Fail("Invalid QR code.");
 
         var session = await _uow.Sessions.GetByIdAsync(req.SessionId);
-        if (session is null) return ApiResponse<AttendanceResponse>.Fail("Session not found.");
+        if (session is null)
+            return ApiResponse<QrAttendanceResponse>.Fail("Session not found.");
         if (session.Status != "SCHEDULED")
-            return ApiResponse<AttendanceResponse>.Fail("Session is not open for attendance.");
+            return ApiResponse<QrAttendanceResponse>.Fail("Session is not open for attendance.");
 
         var enrolled = await _uow.Enrollments
             .AnyAsync(e => e.StudentId == student.Id && e.GroupId == session.GroupId);
         if (!enrolled)
-            return ApiResponse<AttendanceResponse>.Fail("Student is not enrolled in this group.");
+            return ApiResponse<QrAttendanceResponse>.Fail("Student is not enrolled in this group.");
 
-        return await MarkAttendanceAsync(new MarkAttendanceRequest(
-    req.SessionId, student.Id, "PRESENT", "QR_SCAN", req.RecordedBy)); 
+        var studentName = student.Person is null
+            ? ""
+            : string.Join(" ", new[]
+                {
+                    student.Person.FirstName, student.Person.SecondName, student.Person.LastName,
+                }.Where(n => !string.IsNullOrWhiteSpace(n)));
+
+        // What he owes, by the one rule. Nothing is written for a debtor.
+        var debts = await _payments.GetDebtsByStudentAsync(student.Id);
+        var rows = debts.Data ?? Enumerable.Empty<PaymentDebtResponse>();
+        var balance = rows.Sum(d => d.Balance);
+        var overdue = rows.Where(d => d.IsOverdue).Sum(d => d.Balance);
+
+        if (balance > 0)
+        {
+            return ApiResponse<QrAttendanceResponse>.Ok(new QrAttendanceResponse(
+                false, student.Id, studentName, balance, overdue,
+                "Outstanding balance - attendance was not marked."));
+        }
+
+        var marked = await MarkAttendanceAsync(new MarkAttendanceRequest(
+            req.SessionId, student.Id, "PRESENT", "QR_SCAN", req.RecordedBy));
+
+        if (!marked.Success)
+            return ApiResponse<QrAttendanceResponse>.Fail(marked.Message ?? "Attendance was not recorded.");
+
+        return ApiResponse<QrAttendanceResponse>.Ok(new QrAttendanceResponse(
+            true, student.Id, studentName, 0, 0, "Marked present."));
     }
 
     public async Task<ApiResponse<bool>> RevertAttendanceAsync(RevertAttendanceRequest req)

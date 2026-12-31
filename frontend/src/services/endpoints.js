@@ -16,6 +16,7 @@ export const studentsApi = {
     api.get(`/students/branch/${branchId}/paged`, { params }),
   getById: (id) => api.get(`/students/${id}`),
   getByQr: (qrCode) => api.get(`/students/qr/${qrCode}`),
+  getAttendance: (id) => api.get(`/students/${id}/attendance`),
   create: (data) => api.post("/students", data),
   update: (data) => api.put("/students", data),
   deactivate: (id) => api.delete(`/students/${id}`),
@@ -44,6 +45,10 @@ export const groupsApi = {
       params: { languageId, levelId, branchId },
     }),
   getById: (id) => api.get(`/groups/${id}`),
+  getCards: (groupId, studentId) =>
+    api.get(`/groups/${groupId}/cards`, {
+      params: studentId ? { studentId } : {},
+    }),
   create: (data) => api.post("/groups", data),
   update: (data) => api.put("/groups", data),
   delete: (id) => api.delete(`/groups/${id}`),
@@ -120,6 +125,7 @@ export const certificatesApi = {
 };
 
 export const paymentsApi = {
+  getStudentDebts: (studentId) => api.get(`/payments/student/${studentId}/debts`),
   getByEnrollment: (enrollmentId) =>
     api.get(`/payments/enrollment/${enrollmentId}`),
   getByGroup: (groupId) => api.get(`/payments/group/${groupId}`),

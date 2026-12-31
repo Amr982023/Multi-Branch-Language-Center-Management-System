@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using LinguaCore.Application.DTOs.Request;
 using LinguaCore.Application.DTOs.Request.Filters;
 using LinguaCore.Application.DTOs.Response;
@@ -121,6 +122,50 @@ public class StudentService : IStudentService
         if (student is null) return ApiResponse<StudentDetailResponse>.Fail("Student not found.");
 
         return ApiResponse<StudentDetailResponse>.Ok(MapToDetailResponse(student));
+    }
+
+    /// <summary>
+    /// The sessions this student was marked in: present or absent. Reverted
+    /// records are dropped, and a session nobody marked has no row at all - the
+    /// profile says that instead of inventing an absence.
+    /// </summary>
+    public async Task<ApiResponse<StudentAttendanceResponse>> GetAttendanceAsync(Guid studentId)
+    {
+        var exists = await _uow.Repository<Student>().Query()
+            .AsNoTracking()
+            .AnyAsync(s => s.Id == studentId);
+
+        if (!exists)
+            return ApiResponse<StudentAttendanceResponse>.Fail("Student not found.");
+
+        var rows = await _uow.Repository<AttendanceRecord>().Query()
+            .AsNoTracking()
+            .Where(a => a.StudentId == studentId && !a.Reverted)
+            .OrderByDescending(a => a.Session.ScheduledDate)
+            .Select(a => new StudentAttendanceRow(
+                a.Id,
+                a.SessionId,
+                a.Session.ScheduledDate,
+                a.Session.SessionNumber,
+                a.Session.PeriodLabel.Name,
+                a.Session.GroupId,
+                a.Session.Group.Name,
+                a.Session.Group.LanguageLevel.Language.Name,
+                a.Session.Group.LanguageLevel.Level.Code,
+                a.Status,
+                a.Method,
+                a.RecordedAt))
+            .ToListAsync();
+
+        // Two states: present, and everything that is not present. A record stored as
+        // EXCUSED before this change counts as absent; the row itself is not rewritten.
+        var present = rows.Count(r =>
+            string.Equals(r.Status, "PRESENT", StringComparison.OrdinalIgnoreCase));
+
+        var summary = new StudentAttendanceSummary(present, rows.Count - present, rows.Count);
+
+        return ApiResponse<StudentAttendanceResponse>.Ok(
+            new StudentAttendanceResponse(summary, rows));
     }
 
     public async Task<ApiResponse<IEnumerable<StudentResponse>>> GetByBranchAsync(Guid branchId)

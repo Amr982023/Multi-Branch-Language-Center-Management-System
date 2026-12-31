@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using LinguaCore.Application.DTOs.Request;
 using LinguaCore.Application.DTOs.Request.Filters;
 using LinguaCore.Application.DTOs.Response;
@@ -225,6 +226,70 @@ public class GroupService : IGroupService
                 (!branchId.HasValue || g.BranchId == branchId.Value));
 
         return ApiResponse<IEnumerable<GroupResponse>>.Ok(allGroups.Select(MapToResponse));
+    }
+
+    /// <summary>
+    /// The printed student cards for a group: one row per student, newest enrollment
+    /// wins when a student holds more than one. Students who left the group
+    /// (cancelled / dropped / refunded) are left out - their card would open a profile
+    /// with nothing current on it.
+    /// </summary>
+    public async Task<ApiResponse<IEnumerable<StudentCardResponse>>> GetCardsAsync(
+        Guid groupId, Guid? studentId = null)
+    {
+        var group = await _uow.Repository<Group>().Query()
+            .AsNoTracking()
+            .Where(g => g.Id == groupId)
+            .Select(g => new
+            {
+                g.Name,
+                LanguageName = g.LanguageLevel.Language.Name,
+                LevelCode = g.LanguageLevel.Level.Code,
+                BranchName = g.Branch.Name,
+                BranchAddress = g.Branch.Address,
+            })
+            .FirstOrDefaultAsync();
+
+        if (group is null)
+            return ApiResponse<IEnumerable<StudentCardResponse>>.Fail("Group not found.");
+
+        var rows = await _uow.Repository<Enrollment>().Query()
+            .AsNoTracking()
+            .Where(e => e.GroupId == groupId)
+            .Where(e => e.EnrollStatus.Name != "CANCELLED"
+                     && e.EnrollStatus.Name != "DROPPED"
+                     && e.EnrollStatus.Name != "EXITED_REFUNDED")
+            .Where(e => !studentId.HasValue || e.StudentId == studentId.Value)
+            .Select(e => new
+            {
+                e.StudentId,
+                e.EnrollDate,
+                FirstName = e.Student.Person.FirstName,
+                SecondName = e.Student.Person.SecondName,
+                LastName = e.Student.Person.LastName,
+                Phone = e.Student.Person.Phone,
+                QrCode = e.Student.QrCode,
+            })
+            .ToListAsync();
+
+        var cards = rows
+            .GroupBy(r => r.StudentId)
+            .Select(g => g.OrderByDescending(r => r.EnrollDate).First())
+            .Select(r => new StudentCardResponse(
+                r.StudentId,
+                string.Join(" ", new[] { r.FirstName, r.SecondName, r.LastName }
+                    .Where(n => !string.IsNullOrWhiteSpace(n))),
+                group.Name,
+                group.LanguageName,
+                group.LevelCode,
+                r.Phone,
+                r.QrCode,
+                group.BranchName,
+                group.BranchAddress))
+            .OrderBy(c => c.StudentName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return ApiResponse<IEnumerable<StudentCardResponse>>.Ok(cards);
     }
 
     private static GroupResponse MapToResponse(Group g) => new(

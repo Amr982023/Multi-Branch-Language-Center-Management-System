@@ -15,4 +15,5 @@ public interface IStudentService
     Task<ApiResponse<PagedResponse<StudentResponse>>> GetByBranchPagedAsync(
     Guid branchId, StudentFilterRequest filter);
     Task<ApiResponse<string>> RegenerateQrCodeAsync(Guid id);
+    Task<ApiResponse<StudentAttendanceResponse>> GetAttendanceAsync(Guid studentId);
 }

@@ -680,6 +680,22 @@ public class PaymentService : IPaymentService
 
     public async Task<ApiResponse<IEnumerable<PaymentDebtResponse>>> GetDebtsByBranchAsync(
      Guid? branchId, DateTime? from = null, DateTime? to = null)
+        => ApiResponse<IEnumerable<PaymentDebtResponse>>.Ok(
+            await ComputeDebtsAsync(branchId, null, from, to));
+
+    /// <summary>
+    /// The same debt rows for one student only. Not a second definition: it is the
+    /// branch read narrowed by StudentId, so the excluded statuses, AmountDue minus
+    /// AmountPaid, PeriodDueDate.LateAfter and payment.overdue_days all stay the same.
+    /// It loads only that student's groups, enrollments and payments.
+    /// </summary>
+    public async Task<ApiResponse<IEnumerable<PaymentDebtResponse>>> GetDebtsByStudentAsync(
+        Guid studentId, DateTime? from = null, DateTime? to = null)
+        => ApiResponse<IEnumerable<PaymentDebtResponse>>.Ok(
+            await ComputeDebtsAsync(null, studentId, from, to));
+
+    private async Task<List<PaymentDebtResponse>> ComputeDebtsAsync(
+        Guid? branchId, Guid? studentId, DateTime? from, DateTime? to)
     {
         // NOTE: from/to are only used below in in-memory comparisons against
         // `referenceDate` (a value computed in C#, not translated to SQL), so
@@ -698,11 +714,30 @@ public class PaymentService : IPaymentService
         // 2. Load ALL data for this branch in bulk.
         //    A null branch means "every branch" (the dashboard's default view),
         //    which used to be silently translated into Guid.Empty and returned nothing.
-        var groups = (branchId.HasValue
-            ? await _uow.Groups.GetByBranchAsync(branchId.Value)
-            : await _uow.Repository<Group>().GetAllAsync()).ToList();
+        List<Group> groups;
+        if (studentId.HasValue)
+        {
+            // One student: only the groups he is enrolled in, never the whole branch.
+            var studentGroupIds = (await _uow.Repository<Enrollment>()
+                    .FindAsync(e => e.StudentId == studentId.Value))
+                .Select(e => e.GroupId)
+                .Distinct()
+                .ToHashSet();
+
+            groups = studentGroupIds.Count == 0
+                ? new List<Group>()
+                : (await _uow.Repository<Group>()
+                    .FindAsync(g => studentGroupIds.Contains(g.Id))).ToList();
+        }
+        else
+        {
+            groups = (branchId.HasValue
+                ? await _uow.Groups.GetByBranchAsync(branchId.Value)
+                : await _uow.Repository<Group>().GetAllAsync()).ToList();
+        }
+
         if (!groups.Any())
-            return ApiResponse<IEnumerable<PaymentDebtResponse>>.Ok([]);
+            return new List<PaymentDebtResponse>();
 
         var groupIds = groups.Select(g => g.Id).ToHashSet();
 
@@ -711,13 +746,15 @@ public class PaymentService : IPaymentService
 
         var allEnrollments = (await _uow.Enrollments.FindAsync(e =>
             groupIds.Contains(e.GroupId) &&
+            (!studentId.HasValue || e.StudentId == studentId.Value) &&
             (e.EnrollStatus.Name == "ACTIVE" ||
              e.EnrollStatus.Name == "PENDING" ||
              e.EnrollStatus.Name == "PARTIAL"))).ToList();
 
         // Only load payments that still have an outstanding balance
         var allPayments = (await _uow.Payments.FindAsync(p =>
-            groupIds.Contains(p.Enrollment.GroupId))).ToList();
+            groupIds.Contains(p.Enrollment.GroupId) &&
+            (!studentId.HasValue || p.Enrollment.StudentId == studentId.Value))).ToList();
 
         var allPeriodLabels = (await _uow.Repository<PeriodLabel>().GetAllAsync())
             .ToDictionary(p => p.Id);
@@ -973,7 +1010,7 @@ public class PaymentService : IPaymentService
             }
         }
 
-        return ApiResponse<IEnumerable<PaymentDebtResponse>>.Ok(result);
+        return result;
     }
 
     public async Task<ApiResponse<PaymentResponse>> SettleBalanceAsync(SettleOutstandingBalanceRequest req)

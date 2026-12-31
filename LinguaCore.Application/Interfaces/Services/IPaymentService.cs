@@ -7,6 +7,8 @@ public interface IPaymentService
 {
     Task<ApiResponse<IEnumerable<PaymentDebtResponse>>> GetDebtsByBranchAsync(
         Guid? branchId, DateTime? from = null, DateTime? to = null);
+    Task<ApiResponse<IEnumerable<PaymentDebtResponse>>> GetDebtsByStudentAsync(
+        Guid studentId, DateTime? from = null, DateTime? to = null);
     Task<ApiResponse<PaymentResponse>> SettleBalanceAsync(SettleOutstandingBalanceRequest req);
     Task<ApiResponse<PaymentResponse>> CreateAsync(CreatePaymentRequest req, Guid recordedBy);
     Task<ApiResponse<IEnumerable<PaymentResponse>>> GetByEnrollmentAsync(Guid enrollmentId);

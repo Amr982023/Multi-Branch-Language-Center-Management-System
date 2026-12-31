@@ -42,6 +42,7 @@ public sealed partial class TestWorld : IDisposable
     public Guid LevelId { get; private set; }
     public Guid LanguageLevelId { get; private set; }
 
+    public StudentService Students { get; }
     public PaymentService Payments { get; }
     public SessionService Sessions { get; }
     public ClosingService Closings { get; }
@@ -70,7 +71,8 @@ public sealed partial class TestWorld : IDisposable
 
         var http = new StubHttpContextAccessor();
         Payments = new PaymentService(Uow, http);
-        Sessions = new SessionService(Uow, new NoNotifications());
+        Students = new StudentService(Uow);
+        Sessions = new SessionService(Uow, new NoNotifications(), Payments);
         Closings = new ClosingService(Uow);
         Deductions = new CenterDeductionService(Uow);
         Enrollments = new EnrollmentService(Uow, http);

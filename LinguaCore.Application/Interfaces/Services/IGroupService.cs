@@ -17,4 +17,5 @@ public interface IGroupService
     Task<ApiResponse<bool>> ChangeInstructorAsync(ChangeGroupInstructorRequest request);
     Task<ApiResponse<bool>> CheckHallConflictAsync(Guid hallId, DateTime start, DateTime end, Guid? excludeSessionId = null);
     Task<ApiResponse<bool>> CheckZoomConflictAsync(Guid zoomId, DateTime start, DateTime end, Guid? excludeSessionId = null);
+    Task<ApiResponse<IEnumerable<StudentCardResponse>>> GetCardsAsync(Guid groupId, Guid? studentId = null);
 }

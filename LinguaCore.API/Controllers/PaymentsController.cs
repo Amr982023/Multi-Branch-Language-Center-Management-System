@@ -126,6 +126,15 @@ public class PaymentsController : ControllerBase
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
+    /// <summary>
+    /// What this one student owes: same rule as the debts list, narrowed to him.
+    /// </summary>
+    [HttpGet("student/{studentId:guid}/debts")]
+    [Authorize(Policy = PermissionPolicies.PaymentsRead)]
+    public async Task<IActionResult> GetStudentDebts(
+        Guid studentId, [FromQuery] DateTime? from = null, [FromQuery] DateTime? to = null)
+        => Ok(await _service.GetDebtsByStudentAsync(studentId, from, to));
+
     [HttpGet("debts/{branchId:guid}")]
     [Authorize(Policy = PermissionPolicies.PaymentsRead)]
     public async Task<IActionResult> GetDebts(

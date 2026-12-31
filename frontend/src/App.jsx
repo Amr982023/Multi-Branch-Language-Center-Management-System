@@ -12,6 +12,7 @@ import BranchOverview from "./pages/Branchoverview";
 import Dashboard from "./pages/Dashboard";
 import Students from "./pages/Students";
 import StudentPortfolio from "./pages/StudentPortfolio";
+import QrCards from "./pages/QrCards";
 import Instructors from "./pages/Instructors";
 import InstructorProfile from "./pages/Instructorprofile";
 import Groups from "./pages/Groups";
@@ -84,6 +85,14 @@ export default function App() {
             element={
               <PermRoute perm="studentsRead">
                 <Students />
+              </PermRoute>
+            }
+          />
+          <Route
+            path="groups/:id/cards"
+            element={
+              <PermRoute perm="groupsRead">
+                <QrCards />
               </PermRoute>
             }
           />

@@ -1323,48 +1323,37 @@ function AttendanceModal({ session, onClose }) {
             {
               key: "actions",
               label: "",
-              render: (r) => {
-                // Two controls at most, never three. A PRESENT row offers Mark Absent
-                // next to Revert; a reverted row offers both marks again, because the
-                // write reuses the same row and clears the revert flags on it.
-                const mark = (status) =>
-                  markMut.mutate({
-                    studentId: r.studentId,
-                    sessionId: session.id,
-                    status,
-                    method: "MANUAL",
-                    recordedBy: userId,
-                  });
-
-                return (
-                  <div className="flex gap-2">
-                    {!isCompleted && (r.reverted || r.status === "ABSENT") && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => mark("PRESENT")}
-                      >
-                        Mark Present
-                      </Button>
-                    )}
-                    {!isCompleted && (r.reverted || r.status === "PRESENT") && (
-                      <Button variant="secondary" onClick={() => mark("ABSENT")}>
-                        Mark Absent
-                      </Button>
-                    )}
-                    {!isCompleted && !r.reverted && r.status === "PRESENT" && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => {
-                          setRevertTarget(r);
-                          setRevertReason("");
-                        }}
-                      >
-                        Revert
-                      </Button>
-                    )}
-                  </div>
-                );
-              },
+              render: (r) => (
+                <div className="flex gap-2">
+                  {!isCompleted && !r.reverted && r.status === "ABSENT" && (
+                    <Button
+                      variant="secondary"
+                      onClick={() =>
+                        markMut.mutate({
+                          studentId: r.studentId,
+                          sessionId: session.id,
+                          status: "PRESENT",
+                          method: "MANUAL",
+                          recordedBy: userId,
+                        })
+                      }
+                    >
+                      Mark Present
+                    </Button>
+                  )}
+                  {!isCompleted && !r.reverted && r.status === "PRESENT" && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setRevertTarget(r);
+                        setRevertReason("");
+                      }}
+                    >
+                      Revert
+                    </Button>
+                  )}
+                </div>
+              ),
             },
           ]}
           data={rows}

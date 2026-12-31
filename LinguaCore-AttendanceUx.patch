@@ -1,0 +1,671 @@
+From 8593754bc3ea416338c64d92c197174b6c76e2a5 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Fri, 18 Dec 2026 18:00:59 +0200
+Subject: [PATCH 1/7] Attendance mark shows the amount owed, not just OWES
+
+The badge next to the student's name now reads OWES 2,400 using the same en-EG thousands formatting as the Payments page, so a partial payer shows the remainder and a student who paid nothing shows the full fee.
+---
+ frontend/src/pages/Sessions.jsx | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/frontend/src/pages/Sessions.jsx b/frontend/src/pages/Sessions.jsx
+index e32ba17..8ab6934 100644
+--- a/frontend/src/pages/Sessions.jsx
++++ b/frontend/src/pages/Sessions.jsx
+@@ -39,6 +39,11 @@ import {
+ const PAGE_SIZE = 10;
+ const SEARCH_DEBOUNCE_MS = 400;
+ 
++// Same money formatting as the Payments page (en-EG thousands separators), without
++// the currency word: it sits in a badge next to a name and has to stay compact.
++const fmtMoney = (n) =>
++  Number(n || 0).toLocaleString("en-EG", { maximumFractionDigits: 2 });
++
+ const DEFAULT_FILTERS = {
+   search: "",
+   groupFilter: "",
+@@ -1083,7 +1088,7 @@ function AttendanceModal({ session, onClose }) {
+                   <span>{r.studentName}</span>
+                   {balanceOf(r) > 0 && (
+                     <Badge
+-                      label="OWES"
++                      label={`OWES ${fmtMoney(balanceOf(r))}`}
+                       color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                     />
+                   )}
+-- 
+2.34.1
+
+
+From 7ab881e40d759101b28be25f937c52eafdd8a4e7 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Fri, 18 Dec 2026 18:08:03 +0200
+Subject: [PATCH 2/7] Attendance: an owe-first toggle over the rows already
+ loaded
+
+---
+ frontend/src/pages/Sessions.jsx | 27 ++++++++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/frontend/src/pages/Sessions.jsx b/frontend/src/pages/Sessions.jsx
+index 8ab6934..ff18e91 100644
+--- a/frontend/src/pages/Sessions.jsx
++++ b/frontend/src/pages/Sessions.jsx
+@@ -993,6 +993,17 @@ function AttendanceModal({ session, onClose }) {
+   const balanceOf = (r) =>
+     Number(r.periodDue ?? 0) - Number(r.periodPaid ?? 0);
+ 
++  // Owe-first is a display sort over the rows already loaded: it changes nothing that
++  // is saved and costs no request. Off by default.
++  const [oweFirst, setOweFirst] = useState(false);
++  const rows = useMemo(() => {
++    if (!oweFirst) return attendance;
++    return [
++      ...attendance.filter((a) => balanceOf(a) > 0),
++      ...attendance.filter((a) => balanceOf(a) <= 0),
++    ];
++  }, [attendance, oweFirst]);
++
+   return (
+     <Modal
+       open
+@@ -1077,6 +1088,20 @@ function AttendanceModal({ session, onClose }) {
+         </div>
+       )}
+ 
++      {!qrMode && (
++        <div className="flex items-center justify-end mb-2 text-sm">
++          <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 cursor-pointer select-none">
++            <input
++              type="checkbox"
++              className="rounded"
++              checked={oweFirst}
++              onChange={(e) => setOweFirst(e.target.checked)}
++            />
++            Owe first
++          </label>
++        </div>
++      )}
++
+       {!qrMode && (
+         <Table
+           columns={[
+@@ -1154,7 +1179,7 @@ function AttendanceModal({ session, onClose }) {
+               ),
+             },
+           ]}
+-          data={attendance}
++          data={rows}
+         />
+       )}
+ 
+-- 
+2.34.1
+
+
+From d32dc86af321f82f0b436b8ee598c958a30a4150 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Fri, 18 Dec 2026 18:08:04 +0200
+Subject: [PATCH 3/7] Attendance: one line above the table saying how many owe
+ and how much
+
+---
+ frontend/src/pages/Sessions.jsx | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/frontend/src/pages/Sessions.jsx b/frontend/src/pages/Sessions.jsx
+index ff18e91..74a60a9 100644
+--- a/frontend/src/pages/Sessions.jsx
++++ b/frontend/src/pages/Sessions.jsx
+@@ -993,6 +993,9 @@ function AttendanceModal({ session, onClose }) {
+   const balanceOf = (r) =>
+     Number(r.periodDue ?? 0) - Number(r.periodPaid ?? 0);
+ 
++  const owingRows = attendance.filter((a) => balanceOf(a) > 0);
++  const owingTotal = owingRows.reduce((sum, a) => sum + balanceOf(a), 0);
++
+   // Owe-first is a display sort over the rows already loaded: it changes nothing that
+   // is saved and costs no request. Off by default.
+   const [oweFirst, setOweFirst] = useState(false);
+@@ -1088,8 +1091,12 @@ function AttendanceModal({ session, onClose }) {
+         </div>
+       )}
+ 
+-      {!qrMode && (
+-        <div className="flex items-center justify-end mb-2 text-sm">
++      {!qrMode && owingRows.length > 0 && (
++        <div className="flex items-center justify-between gap-3 mb-2 text-sm">
++          <span className="text-amber-700 dark:text-amber-300 font-medium">
++            {owingRows.length} {owingRows.length === 1 ? "student owes" : "students owe"}{" "}
++            {fmtMoney(owingTotal)}
++          </span>
+           <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 cursor-pointer select-none">
+             <input
+               type="checkbox"
+-- 
+2.34.1
+
+
+From e037cf5c9c4a16c9807b7fa4f6ccc17779db7a89 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Fri, 18 Dec 2026 18:08:05 +0200
+Subject: [PATCH 4/7] Attendance: the OWES badge explains what was paid and
+ when the rest is due
+
+---
+ .../DTOs/Response/SessionResponse.cs            |  5 ++++-
+ .../Services/SessionService.cs                  | 14 +++++++++++---
+ frontend/src/pages/Sessions.jsx                 | 17 +++++++++++++----
+ 3 files changed, 28 insertions(+), 8 deletions(-)
+
+diff --git a/LinguaCore.Application/DTOs/Response/SessionResponse.cs b/LinguaCore.Application/DTOs/Response/SessionResponse.cs
+index 14020b0..7870de1 100644
+--- a/LinguaCore.Application/DTOs/Response/SessionResponse.cs
++++ b/LinguaCore.Application/DTOs/Response/SessionResponse.cs
+@@ -18,4 +18,7 @@ public record AttendanceResponse(
+     // What this student was billed for the session's period and what was actually
+     // received. A student owes when PeriodDue > PeriodPaid. Both are 0 when the
+     // session has no period, so the screen shows nothing rather than everyone.
+-    decimal PeriodDue = 0m, decimal PeriodPaid = 0m);
++    decimal PeriodDue = 0m, decimal PeriodPaid = 0m,
++    // The invoice's own due date, when a payment row exists for the period. Null means
++    // nothing has been billed yet, so there is no date to be late against.
++    DateTime? PeriodDueDate = null);
+diff --git a/LinguaCore.Application/Services/SessionService.cs b/LinguaCore.Application/Services/SessionService.cs
+index 2a02ab6..53240a6 100644
+--- a/LinguaCore.Application/Services/SessionService.cs
++++ b/LinguaCore.Application/Services/SessionService.cs
+@@ -708,13 +708,14 @@ public class SessionService : ISessionService
+         // already inside the numbers. A session with no period answers nothing, so every
+         // student stays at 0/0 and the screen shows no banner instead of flagging all.
+         var moneyByEnrollment = new Dictionary<Guid, (decimal Due, decimal Paid)>();
++        var dueDatesByEnrollment = new Dictionary<Guid, DateTime>();
+         if (sessionInfo.PeriodLabelId != Guid.Empty)
+         {
+             var periodPayments = await _uow.Repository<Payment>().Query()
+                 .AsNoTracking()
+                 .Where(p => p.Enrollment.GroupId == sessionInfo.GroupId &&
+                             p.PeriodLabelId == sessionInfo.PeriodLabelId)
+-                .Select(p => new { p.EnrollmentId, p.AmountDue, p.AmountPaid })
++                .Select(p => new { p.EnrollmentId, p.AmountDue, p.AmountPaid, p.DueDate })
+                 .ToListAsync();
+ 
+             moneyByEnrollment = periodPayments
+@@ -722,6 +723,11 @@ public class SessionService : ISessionService
+                 .ToDictionary(
+                     g => g.Key,
+                     g => (Due: g.Sum(x => x.AmountDue), Paid: g.Sum(x => x.AmountPaid)));
++
++            // The earliest due date on the period's invoices: what the tooltip shows.
++            dueDatesByEnrollment = periodPayments
++                .GroupBy(p => p.EnrollmentId)
++                .ToDictionary(g => g.Key, g => g.Min(x => x.DueDate));
+         }
+ 
+         // Build result from pure projections (zero entity tracking)
+@@ -746,20 +752,22 @@ public class SessionService : ISessionService
+                     ? money
+                     : (enrollment.EffectiveFee, 0m);
+ 
++            var dueDate = dueDatesByEnrollment.TryGetValue(enrollment.Id, out var d) ? d : (DateTime?)null;
++
+             if (attendanceMap.TryGetValue(enrollment.StudentId, out var attendance))
+             {
+                 result.Add(new AttendanceResponse(
+                     attendance.Id, attendance.SessionId, attendance.StudentId,
+                     studentName, attendance.Status, attendance.Method,
+                     attendance.RecordedAt, attendance.Reverted, attendance.RevertReason,
+-                    due, paid));
++                    due, paid, dueDate));
+             }
+             else
+             {
+                 result.Add(new AttendanceResponse(
+                     Guid.Empty, sessionId, enrollment.StudentId,
+                     studentName, "ABSENT", "MANUAL", DateTime.UtcNow, false, null,
+-                    due, paid));
++                    due, paid, dueDate));
+             }
+         }
+ 
+diff --git a/frontend/src/pages/Sessions.jsx b/frontend/src/pages/Sessions.jsx
+index 74a60a9..f55ebdd 100644
+--- a/frontend/src/pages/Sessions.jsx
++++ b/frontend/src/pages/Sessions.jsx
+@@ -1119,10 +1119,19 @@ function AttendanceModal({ session, onClose }) {
+                 <div className="flex items-center gap-2">
+                   <span>{r.studentName}</span>
+                   {balanceOf(r) > 0 && (
+-                    <Badge
+-                      label={`OWES ${fmtMoney(balanceOf(r))}`}
+-                      color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+-                    />
++                    <span
++                      title={
++                        `Paid ${fmtMoney(r.periodPaid)} of ${fmtMoney(r.periodDue)}` +
++                        (r.periodDueDate
++                          ? `, due ${new Date(r.periodDueDate).toLocaleDateString("en-GB")}`
++                          : ", no invoice yet")
++                      }
++                    >
++                      <Badge
++                        label={`OWES ${fmtMoney(balanceOf(r))}`}
++                        color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
++                      />
++                    </span>
+                   )}
+                 </div>
+               ),
+-- 
+2.34.1
+
+
+From 23941fe72724849d69e8dbe9c1fb4d2dff465c23 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Fri, 18 Dec 2026 18:08:06 +0200
+Subject: [PATCH 5/7] Attendance: red once the due date has passed, amber while
+ it is still ahead
+
+---
+ frontend/src/pages/Sessions.jsx | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/frontend/src/pages/Sessions.jsx b/frontend/src/pages/Sessions.jsx
+index f55ebdd..114a1ec 100644
+--- a/frontend/src/pages/Sessions.jsx
++++ b/frontend/src/pages/Sessions.jsx
+@@ -1129,7 +1129,11 @@ function AttendanceModal({ session, onClose }) {
+                     >
+                       <Badge
+                         label={`OWES ${fmtMoney(balanceOf(r))}`}
+-                        color="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
++                        color={
++                          r.periodDueDate && new Date(r.periodDueDate) < new Date()
++                            ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
++                            : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
++                        }
+                       />
+                     </span>
+                   )}
+-- 
+2.34.1
+
+
+From d3caf6fd45a0ce50223122f34e97654fff38e601 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Fri, 18 Dec 2026 18:08:07 +0200
+Subject: [PATCH 6/7] Debts list: a row click opens Record Payment on that
+ enrollment and period
+
+---
+ frontend/src/components/ui.jsx  |  8 +++--
+ frontend/src/pages/Payments.jsx | 56 +++++++++++++++++++++++++++++----
+ 2 files changed, 56 insertions(+), 8 deletions(-)
+
+diff --git a/frontend/src/components/ui.jsx b/frontend/src/components/ui.jsx
+index 4e9836a..956d7ad 100644
+--- a/frontend/src/components/ui.jsx
++++ b/frontend/src/components/ui.jsx
+@@ -123,7 +123,7 @@ export function ConfirmDialog({ open, onConfirm, onCancel, title, message, dange
+ }
+ 
+ // ── Table ─────────────────────────────────────────────────────────────────────
+-export function Table({ columns, data, loading, emptyMsg = 'No records found.' }) {
++export function Table({ columns, data, loading, emptyMsg = 'No records found.', onRowClick }) {
+   if (loading) return (
+     <div className="flex items-center justify-center py-16">
+       <Loader2 size={32} className="animate-spin text-primary-500" />
+@@ -139,7 +139,11 @@ export function Table({ columns, data, loading, emptyMsg = 'No records found.' }
+           {data?.length === 0
+             ? <tr><td colSpan={columns.length} className="table-td text-center text-gray-400 py-8">{emptyMsg}</td></tr>
+             : data?.map((row, i) => (
+-                <tr key={row.id || i} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
++                <tr
++                  key={row.id || i}
++                  onClick={onRowClick ? () => onRowClick(row) : undefined}
++                  className={`hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors${onRowClick ? ' cursor-pointer' : ''}`}
++                >
+                   {columns.map(c => <td key={c.key} className="table-td">{c.render ? c.render(row) : row[c.key]}</td>)}
+                 </tr>
+               ))
+diff --git a/frontend/src/pages/Payments.jsx b/frontend/src/pages/Payments.jsx
+index b5964cf..17ab124 100644
+--- a/frontend/src/pages/Payments.jsx
++++ b/frontend/src/pages/Payments.jsx
+@@ -145,6 +145,7 @@ function PaymentForm({
+   groups = [],
+   methods = [],
+   periodLabels = [],
++  prefill = null,
+ }) {
+   const {
+     register,
+@@ -161,17 +162,37 @@ function PaymentForm({
+   const loadEnrollments = async (groupId) => {
+     if (!groupId) {
+       setGroupEnrollments([]);
+-      return;
++      return [];
+     }
+     setLoadingEnr(true);
+     try {
+       const res = await enrollmentsApi.getByGroup(groupId);
+-      setGroupEnrollments(res.data?.data || []);
++      const list = res.data?.data || [];
++      setGroupEnrollments(list);
++      return list;
+     } finally {
+       setLoadingEnr(false);
+     }
+   };
+ 
++  // Opening this form from a debt row fills in the group, the enrollment and the
++  // period that row is about. Nothing else changes: the amounts follow the form's own
++  // rules, and what gets saved is exactly what the clerk sees and confirms.
++  useEffect(() => {
++    if (!prefill?.groupId) return;
++    setSelectedGroupId(prefill.groupId);
++    loadEnrollments(prefill.groupId).then((list) => {
++      const enr = list.find((e) => String(e.id) === String(prefill.enrollmentId));
++      if (enr) {
++        setSelectedEnrollment(enr);
++        setValue("enrollmentId", enr.id);
++        setValue("amountDue", enr.effectiveFee);
++      }
++      if (prefill.periodLabelId) setValue("periodLabelId", prefill.periodLabelId);
++    });
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [prefill]);
++
+   const handleGroupChange = (groupId) => {
+     setSelectedGroupId(groupId);
+     loadEnrollments(groupId);
+@@ -470,12 +491,13 @@ function SettleBalanceForm({ debt, onSubmit, loading }) {
+ }
+ 
+ // ── Debt table (shared by Outstanding + Overdue tabs) ─────────────────────────
+-function DebtTable({ data, loading, emptyMsg, onSettle }) {
++function DebtTable({ data, loading, emptyMsg, onSettle, onPick }) {
+   return (
+     <Table
+       loading={loading}
+       data={data}
+       emptyMsg={emptyMsg}
++      onRowClick={onPick}
+       columns={[
+         {
+           key: "student",
+@@ -549,7 +571,10 @@ function DebtTable({ data, loading, emptyMsg, onSettle }) {
+             return (
+               <button
+                 type="button"
+-                onClick={() => onSettle(r)}
++                onClick={(e) => {
++                  e.stopPropagation();
++                  onSettle(r);
++                }}
+                 disabled={!canSettle}
+                 title={
+                   !hasValidPeriod
+@@ -610,6 +635,8 @@ export default function Payments() {
+   const [tab, setTab] = useState("all");
+   const [modal, setModal] = useState(null);
+   const [settleTarget, setSettleTarget] = useState(null);
++  // The debt row whose enrollment and period the Record Payment form opens on.
++  const [paymentPrefill, setPaymentPrefill] = useState(null);
+   const [langFilter, setLangFilter] = useState("");
+   const [levelFilter, setLevelFilter] = useState("");
+   const [statusFilter, setStatusFilter] = useState("");
+@@ -1060,7 +1087,13 @@ export default function Payments() {
+         title="Payments"
+         subtitle="Collected · Outstanding · Overdue · Refunds"
+         action={
+-          <Button icon={Plus} onClick={() => setModal("create")}>
++          <Button
++            icon={Plus}
++            onClick={() => {
++              setPaymentPrefill(null);
++              setModal("create");
++            }}
++          >
+             Record Payment
+           </Button>
+         }
+@@ -1259,6 +1292,13 @@ export default function Payments() {
+                     : "No overdue payments."
+                 }
+                 onSettle={(row) => setSettleTarget(row)}
++                onPick={(row) => {
++                  // Click a debt row to record the payment it is about: the form opens
++                  // already on that enrollment and period. Nothing is saved until the
++                  // clerk submits it.
++                  setPaymentPrefill(row);
++                  setModal("create");
++                }}
+               />
+             </>
+           ) : isRefundTab ? (
+@@ -1289,7 +1329,10 @@ export default function Payments() {
+ 
+       <Modal
+         open={modal === "create"}
+-        onClose={() => setModal(null)}
++        onClose={() => {
++          setModal(null);
++          setPaymentPrefill(null);
++        }}
+         title="Record Payment"
+       >
+         <PaymentForm
+@@ -1298,6 +1341,7 @@ export default function Payments() {
+           periodLabels={periodLabels}
+           onSubmit={handlePaymentSubmit}
+           loading={createMut.isPending}
++          prefill={paymentPrefill}
+         />
+       </Modal>
+ 
+-- 
+2.34.1
+
+
+From fc907fe3bdeec5fd96ce117e2533befd4ca5f476 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Fri, 18 Dec 2026 18:08:48 +0200
+Subject: [PATCH 7/7] One due-date rule shared by the debts list and the
+ attendance mark
+
+The grace days and the start of the period now live in PeriodDueDate: the later of the period's first non-cancelled session and the student's enrolment, plus payment.overdue_days, or the invoice's own due date when the period has one. Both screens call it, so a row can no longer be red on one and amber on the other, and a month with no invoice now carries a real due date instead of "no invoice yet".
+---
+ .../Services/Money/PeriodDueDate.cs           | 55 +++++++++++++++++++
+ .../Services/PaymentService.cs                | 42 +++++++-------
+ .../Services/SessionService.cs                | 27 +++++++--
+ 3 files changed, 101 insertions(+), 23 deletions(-)
+ create mode 100644 LinguaCore.Application/Services/Money/PeriodDueDate.cs
+
+diff --git a/LinguaCore.Application/Services/Money/PeriodDueDate.cs b/LinguaCore.Application/Services/Money/PeriodDueDate.cs
+new file mode 100644
+index 0000000..8b8a673
+--- /dev/null
++++ b/LinguaCore.Application/Services/Money/PeriodDueDate.cs
+@@ -0,0 +1,55 @@
++using LinguaCore.Domain.Entities;
++using LinguaCore.Domain.Interfaces;
++
++namespace LinguaCore.Application.Services.Money;
++
++/// <summary>
++/// The one rule for when a period's money becomes late.
++///
++/// It counts from the later of the period's first non-cancelled session and the
++/// student's enrolment date - a student who joined mid-period cannot be late before he
++/// joined - plus the configured grace days. When the period already has an invoice, the
++/// invoice's own due date is the starting point instead.
++///
++/// The debts list and the attendance screen both call this, so a row can never be red on
++/// one screen and amber on the other.
++/// </summary>
++public static class PeriodDueDate
++{
++    public const string GraceDaysSettingKey = "payment.overdue_days";
++    public const int DefaultGraceDays = 30;
++
++    public static int ResolveGraceDays(string? configured)
++        => int.TryParse(configured, out var days) && days >= 0 ? days : DefaultGraceDays;
++
++    /// <summary>
++    /// Reads the grace days once per request. One small lookup, no per-student query.
++    /// </summary>
++    public static async Task<int> ReadGraceDaysAsync(IUnitOfWork uow)
++    {
++        var setting = await uow.Repository<AppSetting>()
++            .FirstOrDefaultAsync(s => s.Key == GraceDaysSettingKey);
++        return ResolveGraceDays(setting?.Value);
++    }
++
++    /// <summary>
++    /// The date the money becomes late, or null when the period has nothing to count from.
++    /// </summary>
++    /// <param name="invoiceDueDate">The period's own invoice due date, when one exists.</param>
++    /// <param name="firstSessionDate">The period's first non-cancelled session.</param>
++    /// <param name="enrollDate">When this student joined the group.</param>
++    /// <param name="graceDays">From <c>payment.overdue_days</c>.</param>
++    public static DateTime? LateAfter(
++        DateTime? invoiceDueDate, DateTime? firstSessionDate, DateTime enrollDate, int graceDays)
++    {
++        DateTime? from;
++        if (invoiceDueDate.HasValue && invoiceDueDate.Value != default)
++            from = invoiceDueDate;
++        else if (firstSessionDate.HasValue)
++            from = enrollDate > firstSessionDate.Value ? enrollDate : firstSessionDate.Value;
++        else
++            from = null;
++
++        return from?.AddDays(graceDays);
++    }
++}
+diff --git a/LinguaCore.Application/Services/PaymentService.cs b/LinguaCore.Application/Services/PaymentService.cs
+index a437016..1dcd584 100644
+--- a/LinguaCore.Application/Services/PaymentService.cs
++++ b/LinguaCore.Application/Services/PaymentService.cs
+@@ -692,11 +692,8 @@ public class PaymentService : IPaymentService
+         // 1. Overdue threshold, read from Settings (payment.overdue_days, seeded as 6).
+         //    It is part of the one definition below: a payment is overdue once its due
+         //    date plus this many days has passed with money still owed.
+-        var setting = await _uow.Repository<AppSetting>()
+-            .FirstOrDefaultAsync(s => s.Key == "payment.overdue_days");
+-        var overdueDays = int.TryParse(setting?.Value, out var configuredDays) && configuredDays >= 0
+-            ? configuredDays
+-            : 30;
++        // One read per request, shared with the attendance screen through PeriodDueDate.
++        var overdueDays = await PeriodDueDate.ReadGraceDaysAsync(_uow);
+ 
+         // 2. Load ALL data for this branch in bulk.
+         //    A null branch means "every branch" (the dashboard's default view),
+@@ -835,11 +832,10 @@ public class PaymentService : IPaymentService
+                         if (from.HasValue && monthStart < from.Value) continue;
+                         if (to.HasValue && monthStart > to.Value) continue;
+ 
+-                        // The month's clock starts at its first session, but a student who
+-                        // joined later cannot be late before he joined: the due date counts
+-                        // from the later of the two, plus the configured grace days.
+-                        var dueFrom = enrollment.EnrollDate > monthStart ? enrollment.EnrollDate : monthStart;
+-                        var monthDueDate = dueFrom.AddDays(overdueDays);
++                        // Same rule as every other row, from the shared helper: the later
++                        // of the month's first session and his enrolment, plus grace.
++                        var monthDueDate = PeriodDueDate.LateAfter(
++                            null, monthStart, enrollment.EnrollDate, overdueDays)!.Value;
+                         var monthDays = (int)Math.Floor((DateTime.UtcNow - monthStart).TotalDays);
+ 
+                         handledDebtKeys.Add((enrollment.Id, periodLabelId));
+@@ -881,16 +877,24 @@ public class PaymentService : IPaymentService
+ 
+                     var daysSince = (int)Math.Floor((DateTime.UtcNow - referenceDate).TotalDays);
+ 
+-                    // One definition of overdue, and it starts from the invoice:
+-                    // late once the due date plus the configured grace days has passed
+-                    // with money still outstanding. The old rule measured from the first
+-                    // session date instead, so the Payments page, the dashboard and the
+-                    // debt list could each call the same student overdue on a different day.
++                    // One definition of overdue, and it starts from the invoice: late once
++                    // the due date plus the configured grace days has passed with money
++                    // still outstanding. A payment with no due date of its own falls back
++                    // to the period's first session (or his enrolment, if later).
+                     var earliestDue = enrollmentPeriodPayments.Min(p => p.DueDate);
+-
+-                    // A payment with no due date of its own falls back to the rule above.
+-                    var effectiveDue = earliestDue == default(DateTime) ? referenceDate : earliestDue;
+-                    var overdueFrom = effectiveDue.AddDays(overdueDays);
++                    var hasInvoiceDue = earliestDue != default(DateTime);
++
++                    // What the row reports as its due date stays as it always was: the
++                    // invoice's date, or the period reference date when it has none.
++                    var effectiveDue = hasInvoiceDue ? earliestDue : referenceDate;
++
++                    var overdueFrom = PeriodDueDate.LateAfter(
++                        hasInvoiceDue ? earliestDue : null,
++                        periodSessions is null || periodSessions.Count == 0
++                            ? null
++                            : periodSessions.Min(s => s.ScheduledDate),
++                        enrollment.EnrollDate,
++                        overdueDays) ?? referenceDate.AddDays(overdueDays);
+                     var isOverdue = overdueFrom < DateTime.UtcNow;
+ 
+                     handledDebtKeys.Add((enrollment.Id, periodLabelId));
+diff --git a/LinguaCore.Application/Services/SessionService.cs b/LinguaCore.Application/Services/SessionService.cs
+index 53240a6..75abdcb 100644
+--- a/LinguaCore.Application/Services/SessionService.cs
++++ b/LinguaCore.Application/Services/SessionService.cs
+@@ -708,9 +708,21 @@ public class SessionService : ISessionService
+         // already inside the numbers. A session with no period answers nothing, so every
+         // student stays at 0/0 and the screen shows no banner instead of flagging all.
+         var moneyByEnrollment = new Dictionary<Guid, (decimal Due, decimal Paid)>();
+-        var dueDatesByEnrollment = new Dictionary<Guid, DateTime>();
++        var invoiceDueByEnrollment = new Dictionary<Guid, DateTime>();
++        DateTime? periodFirstSession = null;
++        var graceDays = await PeriodDueDate.ReadGraceDaysAsync(_uow);
+         if (sessionInfo.PeriodLabelId != Guid.Empty)
+         {
++            // The period's first non-cancelled session: one of the two things the shared
++            // due-date rule counts from. One query for the request, not per student.
++            periodFirstSession = await _uow.Repository<Session>().Query()
++                .AsNoTracking()
++                .Where(s => s.GroupId == sessionInfo.GroupId &&
++                            s.PeriodLabelId == sessionInfo.PeriodLabelId &&
++                            s.Status != "CANCELLED")
++                .Select(s => (DateTime?)s.ScheduledDate)
++                .MinAsync();
++
+             var periodPayments = await _uow.Repository<Payment>().Query()
+                 .AsNoTracking()
+                 .Where(p => p.Enrollment.GroupId == sessionInfo.GroupId &&
+@@ -724,8 +736,9 @@ public class SessionService : ISessionService
+                     g => g.Key,
+                     g => (Due: g.Sum(x => x.AmountDue), Paid: g.Sum(x => x.AmountPaid)));
+ 
+-            // The earliest due date on the period's invoices: what the tooltip shows.
+-            dueDatesByEnrollment = periodPayments
++            // The earliest due date on the period's invoices, when there is one.
++            invoiceDueByEnrollment = periodPayments
++                .Where(p => p.DueDate != default(DateTime))
+                 .GroupBy(p => p.EnrollmentId)
+                 .ToDictionary(g => g.Key, g => g.Min(x => x.DueDate));
+         }
+@@ -752,7 +765,13 @@ public class SessionService : ISessionService
+                     ? money
+                     : (enrollment.EffectiveFee, 0m);
+ 
+-            var dueDate = dueDatesByEnrollment.TryGetValue(enrollment.Id, out var d) ? d : (DateTime?)null;
++            // Same helper the debts list calls, so the badge and the debts row can never
++            // disagree about when this student's money became late.
++            var invoiceDue = invoiceDueByEnrollment.TryGetValue(enrollment.Id, out var d)
++                ? d
++                : (DateTime?)null;
++            var dueDate = PeriodDueDate.LateAfter(
++                invoiceDue, periodFirstSession, enrollment.EnrollDate, graceDays);
+ 
+             if (attendanceMap.TryGetValue(enrollment.StudentId, out var attendance))
+             {
+-- 
+2.34.1
+
